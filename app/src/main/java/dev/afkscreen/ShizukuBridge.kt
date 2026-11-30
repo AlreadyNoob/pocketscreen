@@ -755,6 +755,18 @@ object ShizukuBridge {
             }
         }
 
+    suspend fun executeShellCommand(command: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val service = displayService
+                    ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
+                Result.success(service.executeShellCommand(command))
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not execute shell command", error)
+                Result.failure(error)
+            }
+        }
+
     suspend fun activeDisplayIds(): Result<IntArray> = withContext(Dispatchers.IO) {
         try {
             val service = displayService

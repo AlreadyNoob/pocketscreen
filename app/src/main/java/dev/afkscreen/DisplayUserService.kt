@@ -190,6 +190,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         val resumedOnDisplay = snapshot.targetPackage?.let { packageName ->
             readResumedActivityOnDisplay(packageName, displayId)
         }
+        val processStats = if (UnifiedPocketSettings.showMemoryAndCpu(context)) {
+            snapshot.targetPackage?.let(::readProcessStats)
+        } else null
         val metrics = JSONObject()
             .put("displayId", displayId)
             .put("framesPerSecond5s", snapshot.framesPerSecond)
@@ -201,6 +204,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             .put("outputIntervalMs", snapshot.outputIntervalMs)
             .put("previewEnabled", snapshot.previewEnabled)
             .put("viewerAttached", snapshot.viewerAttached)
+            .put("memoryPssMb", processStats?.first ?: JSONObject.NULL)
+            .put("cpuPercent", processStats?.second ?: JSONObject.NULL)
             .toString()
         synchronized(this) { recordDiagnostic("Performance metrics; $metrics") }
         return metrics
@@ -796,6 +801,34 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         check(SessionDomain.parseDisplayTasks(getRunningTasks(displayId)).any { it.taskId == taskId }) {
             "Task $taskId is not currently on display $displayId."
         }
+    }
+
+    override fun executeShellCommand(command: String): String = try {
+        val process = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "Command timed out"
+        } else {
+            output
+        }
+    } catch (error: Exception) {
+        "Command failed: ${error.message}"
+    }
+
+    private fun readProcessStats(packageName: String): Pair<Int?, Double?> {
+        val pss = try {
+            val output = runCommand(listOf("dumpsys", "meminfo", packageName))
+            Regex("""(?i)\bTOTAL\s+PSS:\s+([\d,]+)""").find(output)
+                ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()?.div(1024)
+        } catch (_: Exception) null
+        val cpu = try {
+            val output = runCommand(listOf("dumpsys", "cpuinfo"))
+            Regex("""(?m)^\s*([0-9]+(?:\.[0-9]+)?%)\s+.*?\b${Regex.escape(packageName)}\b""")
+                .find(output)
+                ?.groupValues?.get(1)?.removeSuffix("%")?.toDoubleOrNull()
+        } catch (_: Exception) null
+        return pss to cpu
     }
 
     private fun runCommand(command: List<String>): String {

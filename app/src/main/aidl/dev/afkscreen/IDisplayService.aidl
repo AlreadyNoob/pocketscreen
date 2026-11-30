@@ -40,4 +40,5 @@ interface IDisplayService {
     void setFrameSamplingEnabled(int displayId, boolean enabled, int maxLongSide) = 32;
     byte[] getLatestFrameSample(int displayId) = 33;
     long getFrameChangeTimestamp(int displayId) = 34;
+    String executeShellCommand(String command) = 35;
 }
