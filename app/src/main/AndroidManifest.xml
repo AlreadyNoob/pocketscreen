@@ -47,10 +47,6 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="com.hiderlab.vd.PocketScreenActivity"
-            android:exported="false"
-            android:launchMode="singleTask" />
-        <activity
             android:name="com.hiderlab.vd.ParkActivity"
             android:exported="true"
             android:allowEmbedded="true"

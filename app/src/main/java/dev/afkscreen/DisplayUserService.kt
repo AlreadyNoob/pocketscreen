@@ -1149,6 +1149,39 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         for ((label, flags) in attempts) {
             try {
                 logCreateAttempt(label, reader, densityDpi, flags)
+                val requestedRefreshRate = UnifiedPocketSettings.refreshRate(context)
+                if (Build.VERSION.SDK_INT >= 34 && requestedRefreshRate > 0) {
+                    try {
+                        val configClass = Class.forName("android.hardware.display.VirtualDisplayConfig")
+                        val builderClass = Class.forName("android.hardware.display.VirtualDisplayConfig\$Builder")
+                        val builder = builderClass.getConstructor(
+                            String::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        ).newInstance("AFK Screen", reader.width, reader.height, densityDpi)
+                        builderClass.getMethod("setSurface", Surface::class.java).invoke(builder, reader.surface)
+                        builderClass.getMethod("setFlags", Int::class.javaPrimitiveType).invoke(builder, flags)
+                        builderClass.getMethod("setRequestedRefreshRate", Float::class.javaPrimitiveType)
+                            .invoke(builder, requestedRefreshRate.toFloat())
+                        val config = builderClass.getMethod("build").invoke(builder)
+                        val callbackClass = Class.forName("android.hardware.display.VirtualDisplay\$Callback")
+                        val handlerClass = Handler::class.java
+                        val method = DisplayManager::class.java.getMethod(
+                            "createVirtualDisplay",
+                            configClass,
+                            handlerClass,
+                            callbackClass,
+                        )
+                        val display = method.invoke(getDisplayManager(), config, null, null) as? VirtualDisplay
+                        if (display != null) {
+                            recordDiagnostic("$label succeeded with $requestedRefreshRate Hz; displayId=${display.display.displayId}.")
+                            return display
+                        }
+                    } catch (_: Throwable) {
+                        recordDiagnostic("Requested refresh-rate API unavailable; using the platform fallback.")
+                    }
+                }
                 val display = getDisplayManager().createVirtualDisplay(
                     "AFK Screen",
                     reader.width,
@@ -1207,7 +1240,13 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     private fun launchOnDisplay(componentName: String, displayId: Int) {
-        val command = listOf("am", "start", "-W", "--display", displayId.toString(), "-n", componentName)
+        val command = buildList {
+            addAll(listOf("am", "start", "-W", "--display", displayId.toString()))
+            if (UnifiedPocketSettings.hideFromRecents(context)) {
+                add("--exclude-from-recents")
+            }
+            addAll(listOf("-n", componentName))
+        }
         runActivityManagerCommand(command)
     }
 

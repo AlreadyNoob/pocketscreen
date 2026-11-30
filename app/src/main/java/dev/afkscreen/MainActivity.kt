@@ -389,6 +389,24 @@ private fun Dashboard(activity: MainActivity) {
     var viewerFrameRate by remember {
         mutableStateOf(settings.getInt("viewer_frame_rate", 60))
     }
+    var pocketHideFromRecents by remember {
+        mutableStateOf(settings.getBoolean("pocket_hide_from_recents", true))
+    }
+    var pocketBackGesture by remember {
+        mutableStateOf(settings.getBoolean("pocket_back_gesture", true))
+    }
+    var pocketSuppressKeyboard by remember {
+        mutableStateOf(settings.getBoolean("pocket_suppress_keyboard", false))
+    }
+    var pocketShowStats by remember {
+        mutableStateOf(settings.getBoolean("pocket_show_stats", true))
+    }
+    var pocketFreezeWhenOff by remember {
+        mutableStateOf(settings.getBoolean("pocket_freeze_when_off", false))
+    }
+    var pocketRefreshHz by remember {
+        mutableStateOf(settings.getInt("pocket_refresh_hz", 0))
+    }
     var keepScreenOn by remember {
         mutableStateOf(settings.getBoolean("keep_screen_on", false))
     }
@@ -3402,6 +3420,33 @@ private fun Dashboard(activity: MainActivity) {
                         }
                         item {
                             SettingsSection("Viewer") {
+                                SettingToggleRow(
+                                    title = "Hide hosted apps from Recents",
+                                    supporting = "Launch virtual-screen apps outside the Recents list.",
+                                    checked = pocketHideFromRecents,
+                                    onCheckedChange = {
+                                        pocketHideFromRecents = it
+                                        settings.edit().putBoolean("pocket_hide_from_recents", it).apply()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Send back gesture to app",
+                                    supporting = "Inject Back into the virtual display instead of closing the viewer.",
+                                    checked = pocketBackGesture,
+                                    onCheckedChange = {
+                                        pocketBackGesture = it
+                                        settings.edit().putBoolean("pocket_back_gesture", it).apply()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Suppress automatic keyboard",
+                                    supporting = "Keep the virtual display keyboard closed unless requested.",
+                                    checked = pocketSuppressKeyboard,
+                                    onCheckedChange = {
+                                        pocketSuppressKeyboard = it
+                                        settings.edit().putBoolean("pocket_suppress_keyboard", it).apply()
+                                    },
+                                )
                                 SettingOptionRow(
                                     title = "Frame-rate cap",
                                     options = listOf("30 fps", "60 fps"),
@@ -3485,12 +3530,31 @@ private fun Dashboard(activity: MainActivity) {
                         }
                         item {
                             SettingsSection("Tools") {
-                                SettingActionRow(
-                                    title = "Open PocketScreen tools",
-                                    onClick = {
-                                        activity.startActivity(
-                                            Intent(activity, com.hiderlab.vd.PocketScreenActivity::class.java),
-                                        )
+                                SettingOptionRow(
+                                    title = "PocketScreen refresh rate",
+                                    options = listOf("Auto", "30 Hz", "60 Hz", "90 Hz", "120 Hz", "144 Hz"),
+                                    selected = if (pocketRefreshHz == 0) "Auto" else "$pocketRefreshHz Hz",
+                                    onSelected = { value ->
+                                        pocketRefreshHz = if (value == "Auto") 0 else value.removeSuffix(" Hz").toInt()
+                                        settings.edit().putInt("pocket_refresh_hz", pocketRefreshHz).apply()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Show memory and CPU stats",
+                                    supporting = "Display PocketScreen-style process metrics when available.",
+                                    checked = pocketShowStats,
+                                    onCheckedChange = {
+                                        pocketShowStats = it
+                                        settings.edit().putBoolean("pocket_show_stats", it).apply()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Freeze hosted apps while screen is off",
+                                    supporting = "Pause sessions with screen-off behavior on supported devices.",
+                                    checked = pocketFreezeWhenOff,
+                                    onCheckedChange = {
+                                        pocketFreezeWhenOff = it
+                                        settings.edit().putBoolean("pocket_freeze_when_off", it).apply()
                                     },
                                 )
                                 SettingActionRow(

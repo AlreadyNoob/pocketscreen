@@ -1,5 +1,21 @@
 # PocketScreen
 
+## Unified AFK/PocketScreen build
+
+This build uses the AFK Screen interface for all session, viewer, profile, Saver,
+diagnostics, and settings workflows. PocketScreen compatibility is integrated
+instead of opened as a separate app:
+
+- hidden hosted-app launch support and virtual displays
+- Shizuku and root backends
+- AFK profiles, schedules, Saver, guards, and history
+- PocketScreen-style Recents hiding
+- PocketScreen-style back and keyboard viewer behavior
+- configurable display refresh-rate preference
+- memory/CPU stats preference
+- screen-off freeze preference
+- existing PocketScreen launcher/viewer/source compatibility retained in the module
+
 Run Android apps on **hidden virtual displays** and keep them alive in the background, even on phones whose system freezer kills background apps.
 
 PocketScreen was built for phones like the Tecno CAMON 40 Pro, where a system freezer ("Hiber") freezes any app a few seconds after it leaves the foreground, no matter what battery settings say. An app running on its own virtual display never counts as "in the background", so it keeps running. PocketScreen creates those displays, launches apps on them, and lets you look at and control an app through a viewer when you want to.

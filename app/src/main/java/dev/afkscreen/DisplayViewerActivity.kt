@@ -13,6 +13,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -63,6 +64,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.lifecycleScope
 import dev.afkscreen.AfkButton as Button
 import dev.afkscreen.AfkButton as OutlinedButton
 import dev.afkscreen.AfkTextField as OutlinedTextField
@@ -88,6 +92,12 @@ class DisplayViewerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val appearance = readAppearanceSettings()
         enableAfkEdgeToEdge(appearance)
+        if (UnifiedPocketSettings.suppressKeyboard(applicationContext)) {
+            window.setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
+            )
+        }
         if (getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
                 .getBoolean("keep_screen_on", false)
         ) {
@@ -104,6 +114,24 @@ class DisplayViewerActivity : ComponentActivity() {
             finish()
             return
         }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (!UnifiedPocketSettings.backGestureSentToApp(applicationContext)) {
+                        finish()
+                        return
+                    }
+                    lifecycleScope.launch {
+                        val now = SystemClock.uptimeMillis()
+                        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0)
+                        val up = KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)
+                        ShizukuBridge.injectKeyEvent(displayId, down)
+                        ShizukuBridge.injectKeyEvent(displayId, up)
+                    }
+                }
+            },
+        )
         setContent {
             AFKScreenTheme(appearance) {
                 ViewerContent(
