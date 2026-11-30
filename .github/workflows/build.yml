@@ -50,8 +50,8 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      - name: Build
-        run: gradle --no-daemon --stacktrace assembleDebug
+      - name: Test and build
+        run: gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug lintDebug
 
       - name: Name the APK
         id: apk

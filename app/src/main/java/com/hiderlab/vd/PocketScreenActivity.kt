@@ -33,7 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
 
-class MainActivity : Activity() {
+class PocketScreenActivity : Activity() {
 
     private lateinit var chipsRow: LinearLayout
     private lateinit var setupCard: LinearLayout

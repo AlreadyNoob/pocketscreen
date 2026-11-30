@@ -1,15 +1,16 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
-// CI sets GITHUB_RUN_NUMBER, so every build gets a higher versionCode and installs over the last one.
-// versionName is the release version CI works out (APP_VERSION); local builds use appVersion.
 val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
 
 android {
-    namespace = "com.hiderlab.vd"
+    namespace = "dev.afkscreen"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
+
     defaultConfig {
         applicationId = "com.hiderlab.vd"
         minSdk = 26
@@ -17,7 +18,13 @@ android {
         versionCode = runNumber
         versionName = System.getenv("APP_VERSION") ?: project.property("appVersion").toString()
     }
-    // Fixed signing key, so every build has the same signature and installs over the old one.
+
+    buildFeatures {
+        compose = true
+        aidl = true
+        buildConfig = true
+    }
+
     signingConfigs {
         create("hider") {
             storeFile = file("hiderlab.jks")
@@ -26,10 +33,13 @@ android {
             keyPassword = "hiderlab123"
         }
     }
+
     buildTypes {
-        getByName("debug") { signingConfig = signingConfigs.getByName("hider") }
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("hider")
+        }
     }
-    buildFeatures { aidl = true }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -38,6 +48,19 @@ android {
 }
 
 dependencies {
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    implementation(libs.hidden.api.bypass)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.libsu.core)
+    implementation(libs.libsu.service)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

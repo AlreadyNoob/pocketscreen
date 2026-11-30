@@ -38,7 +38,7 @@ class HostService : Service() {
                 val nm = ctx.getSystemService(NotificationManager::class.java)
                 nm.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "App alerts", NotificationManager.IMPORTANCE_DEFAULT))
                 val open = PendingIntent.getActivity(
-                    ctx, 2, Intent(ctx, MainActivity::class.java),
+                    ctx, 2, Intent(ctx, PocketScreenActivity::class.java),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
                 val n = Notification.Builder(ctx, ALERT_CHANNEL)
@@ -319,7 +319,7 @@ class HostService : Service() {
 
     private fun buildNotification(apps: List<String>): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, Intent(this, PocketScreenActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val stop = PendingIntent.getService(

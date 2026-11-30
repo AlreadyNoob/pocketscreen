@@ -271,7 +271,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun leave() {
         startActivity(
-            Intent(this, MainActivity::class.java)
+            Intent(this, PocketScreenActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         )
         finish()

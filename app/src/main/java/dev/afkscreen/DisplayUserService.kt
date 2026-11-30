@@ -1,0 +1,1442 @@
+package dev.afkscreen
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.hardware.input.InputManager
+import android.media.Image
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
+import android.graphics.PixelFormat
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.view.InputEvent
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.util.Log
+import androidx.annotation.Keep
+import org.lsposed.hiddenapibypass.HiddenApiBypass
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.lang.reflect.Method
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CompletableFuture
+import java.util.ArrayDeque
+import org.json.JSONObject
+
+class DisplayUserService @Keep constructor(context: Context) : IDisplayService.Stub() {
+    private data class SessionResources(
+        val display: VirtualDisplay,
+        var reader: ImageReader,
+        var width: Int,
+        var height: Int,
+        val densityDpi: Int,
+        val targetPackage: String?,
+        var viewerSurface: Surface? = null,
+        @Volatile var screenshotWaiter: CompletableFuture<ByteArray>? = null,
+        @Volatile var previewEnabled: Boolean = false,
+        @Volatile var latestPreviewFrame: ByteArray? = null,
+        @Volatile var lastPreviewFrameAt: Long = 0L,
+        var saverEnabled: Boolean = false,
+        var outputIntervalMs: Int = DEFAULT_SAVER_OUTPUT_INTERVAL_MS,
+        var outputDrainRunnable: Runnable? = null,
+        var frameSamplingEnabled: Boolean = false,
+        var frameSampleMaxLongSide: Int = 480,
+        var latestFrameSample: ByteArray? = null,
+        var lastFrameSampleAt: Long = 0L,
+        var lastFrameChangeAt: Long = 0L,
+        var lastFrameFingerprint: FrameFingerprint? = null,
+        val acquiredFrameTimes: ArrayDeque<Long> = ArrayDeque(),
+        val consumerWakeTimes: ArrayDeque<Long> = ArrayDeque(),
+    )
+
+    private data class FlagValue(val value: Int)
+    private data class TaskOnDisplay(val taskId: Int, val component: android.content.ComponentName?)
+
+    private val context = context.applicationContext
+    private val identityContext = BackendIdentityContext(this.context)
+    private val imageThread = HandlerThread("AFKScreen-ImageDrain").apply { start() }
+    private val imageHandler = Handler(imageThread.looper)
+    private val sessions = linkedMapOf<Int, SessionResources>()
+    private val diagnosticBuffer = StringBuilder()
+
+    @Volatile
+    private var lastError = ""
+
+    @Volatile
+    private var identityDisplayManager: DisplayManager? = null
+    @Volatile
+    private var inputDisplayIdSetter: Method? = null
+    @Volatile
+    private var inputInjectionMethod: Method? = null
+
+    init {
+        recordDiagnostic(
+            "UserService started; appContextPackage=${this.context.packageName}; " +
+                "backendUid=${identityContext.backendUid}; backendPackage=${identityContext.backendPackageName}; " +
+                "process=${Application.getProcessName()}",
+        )
+    }
+
+    override fun setFrameSamplingEnabled(displayId: Int, enabled: Boolean, maxLongSide: Int) {
+        require(maxLongSide in setOf(320, 480, 720)) { "Frame sample long side must be 320, 480, or 720 pixels." }
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot configure frame sampling: display $displayId is not active.")
+            session.frameSamplingEnabled = enabled
+            session.frameSampleMaxLongSide = maxLongSide
+            if (!enabled) {
+                session.latestFrameSample = null
+                session.lastFrameFingerprint = null
+                session.lastFrameSampleAt = 0L
+                session.lastFrameChangeAt = 0L
+            }
+            recordDiagnostic("Frame sampling ${if (enabled) "enabled" else "disabled"} for display $displayId.")
+        }
+    }
+
+    override fun getLatestFrameSample(displayId: Int): ByteArray = synchronized(this) {
+        val session = sessions[displayId]
+            ?: throw IllegalStateException("Cannot read frame sample: display $displayId is not active.")
+        session.latestFrameSample?.copyOf() ?: byteArrayOf()
+    }
+
+    override fun getFrameChangeTimestamp(displayId: Int): Long = synchronized(this) {
+        sessions[displayId]?.lastFrameChangeAt
+            ?: throw IllegalStateException("Cannot read frame status: display $displayId is not active.")
+    }
+
+    override fun setDisplayPreviewEnabled(displayId: Int, enabled: Boolean) {
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot update preview: display $displayId is not active.")
+            check(!enabled || !session.saverEnabled) {
+                "Live preview is unavailable while Saver is enabled."
+            }
+            session.previewEnabled = enabled
+            if (enabled) session.lastPreviewFrameAt = 0L
+        }
+    }
+
+    private fun fingerprint(image: Image): FrameFingerprint {
+        val plane = image.planes.firstOrNull()
+            ?: throw IllegalStateException("ImageReader returned an image without pixel planes.")
+        val values = ArrayList<Int>(FrameFingerprint.PIXELS_PER_FINGERPRINT)
+        val buffer = plane.buffer
+        for (sampleY in 0 until FrameFingerprint.SIDE) {
+            val y = ((sampleY + 0.5) * image.height / FrameFingerprint.SIDE)
+                .toInt().coerceIn(0, image.height - 1)
+            for (sampleX in 0 until FrameFingerprint.SIDE) {
+                val x = ((sampleX + 0.5) * image.width / FrameFingerprint.SIDE)
+                    .toInt().coerceIn(0, image.width - 1)
+                val offset = y * plane.rowStride + x * plane.pixelStride
+                val red = buffer.get(offset).toInt() and 0xff
+                val green = buffer.get(offset + 1).toInt() and 0xff
+                val blue = buffer.get(offset + 2).toInt() and 0xff
+                values += (red * 77 + green * 150 + blue * 29) shr 8
+            }
+        }
+        return FrameFingerprint(values)
+    }
+
+    override fun setSaverOutputPacing(displayId: Int, enabled: Boolean, intervalMs: Int) {
+        require(!enabled || intervalMs in SAVER_OUTPUT_INTERVALS_MS) {
+            "Saver output interval must be 500, 1000, 2000, or 5000 milliseconds."
+        }
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot configure Saver: display $displayId is not active.")
+            session.saverEnabled = enabled
+            if (enabled) session.outputIntervalMs = intervalMs
+            if (enabled) {
+                session.previewEnabled = false
+            }
+            applyOutputPacingLocked(session)
+            recordDiagnostic(
+                "Saver output pacing ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
+                    "intervalMs=${session.outputIntervalMs}; viewerAttached=${session.viewerSurface != null}.",
+            )
+        }
+    }
+
+    override fun getPerformanceMetrics(displayId: Int): String {
+        val snapshot = synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot read performance metrics: display $displayId is not active.")
+            val now = SystemClock.elapsedRealtime()
+            trimMetricWindow(session.acquiredFrameTimes, now)
+            trimMetricWindow(session.consumerWakeTimes, now)
+            PerformanceSnapshot(
+                framesPerSecond = session.acquiredFrameTimes.size / METRICS_WINDOW_SECONDS,
+                wakeupsPerSecond = session.consumerWakeTimes.size / METRICS_WINDOW_SECONDS,
+                bufferBytes = SessionDomain.estimatedDisplayBufferBytes(session.width, session.height),
+                targetPackage = session.targetPackage,
+                saverEnabled = session.saverEnabled,
+                outputIntervalMs = session.outputIntervalMs,
+                previewEnabled = session.previewEnabled,
+                viewerAttached = session.viewerSurface?.isValid == true,
+            )
+        }
+        val resumedOnDisplay = snapshot.targetPackage?.let { packageName ->
+            readResumedActivityOnDisplay(packageName, displayId)
+        }
+        val metrics = JSONObject()
+            .put("displayId", displayId)
+            .put("framesPerSecond5s", snapshot.framesPerSecond)
+            .put("consumerWakeupsPerSecond5s", snapshot.wakeupsPerSecond)
+            .put("estimatedBufferBytes", snapshot.bufferBytes)
+            .put("hostedAppResumed", resumedOnDisplay ?: JSONObject.NULL)
+            .put("hostedAppResumeKnown", resumedOnDisplay != null)
+            .put("saverEnabled", snapshot.saverEnabled)
+            .put("outputIntervalMs", snapshot.outputIntervalMs)
+            .put("previewEnabled", snapshot.previewEnabled)
+            .put("viewerAttached", snapshot.viewerAttached)
+            .toString()
+        synchronized(this) { recordDiagnostic("Performance metrics; $metrics") }
+        return metrics
+    }
+
+    private data class PerformanceSnapshot(
+        val framesPerSecond: Double,
+        val wakeupsPerSecond: Double,
+        val bufferBytes: Long,
+        val targetPackage: String?,
+        val saverEnabled: Boolean,
+        val outputIntervalMs: Int,
+        val previewEnabled: Boolean,
+        val viewerAttached: Boolean,
+    )
+
+    private fun readResumedActivityOnDisplay(packageName: String, displayId: Int): Boolean? {
+        val process = try {
+            ProcessBuilder("dumpsys", "activity", "activities")
+                .redirectErrorStream(true)
+                .start()
+        } catch (error: Exception) {
+            synchronized(this) {
+                recordDiagnostic("Could not inspect resumed activity for display $displayId.", error)
+            }
+            return null
+        }
+        val output = ByteArrayOutputStream()
+        var overflow = false
+        val reader = Thread({
+            process.inputStream.use { input ->
+                val buffer = ByteArray(8_192)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total <= MAX_ACTIVITY_DUMP_BYTES) output.write(buffer, 0, count) else overflow = true
+                }
+            }
+        }, "AFKScreen-ActivityDump").apply { isDaemon = true }
+        reader.start()
+        if (!process.waitFor(ACTIVITY_DUMP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            reader.join(1_000)
+            synchronized(this) {
+                recordDiagnostic("Timed out checking resumed activity on display $displayId.")
+            }
+            return null
+        }
+        reader.join(1_000)
+        if (reader.isAlive || overflow || process.exitValue() != 0) {
+            synchronized(this) {
+                recordDiagnostic("Could not reliably inspect resumed activity on display $displayId.")
+            }
+            return null
+        }
+        return SaverDomain.resumedActivityOnDisplay(
+            output.toString(Charsets.UTF_8.name()),
+            packageName,
+            displayId,
+        )
+    }
+
+    private fun trimMetricWindow(times: ArrayDeque<Long>, now: Long) {
+        while (times.isNotEmpty() && now - times.first() > METRICS_WINDOW_MS) times.removeFirst()
+    }
+
+    private fun applyOutputPacingLocked(session: SessionResources) {
+        val reader = session.reader
+        session.outputDrainRunnable?.let(imageHandler::removeCallbacks)
+        session.outputDrainRunnable = null
+        val viewerAttached = session.viewerSurface?.isValid == true
+        val shouldPace = session.saverEnabled && !viewerAttached
+        val shouldListen = !session.saverEnabled && !viewerAttached
+        reader.setOnImageAvailableListener(if (shouldListen) ::drainImages else null, if (shouldListen) imageHandler else null)
+        if (shouldPace) scheduleOutputDrainLocked(session)
+    }
+
+    private fun scheduleOutputDrainLocked(session: SessionResources) {
+        val expectedReader = session.reader
+        val runnable = object : Runnable {
+            override fun run() {
+                synchronized(this@DisplayUserService) {
+                    if (sessions[session.display.display.displayId] !== session ||
+                        session.reader !== expectedReader ||
+                        !session.saverEnabled ||
+                        session.viewerSurface?.isValid == true
+                    ) {
+                        return
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    session.consumerWakeTimes.addLast(now)
+                    trimMetricWindow(session.consumerWakeTimes, now)
+                    acquireAndConsumeLatestLocked(session)
+                    imageHandler.postDelayed(this, session.outputIntervalMs.toLong())
+                }
+            }
+        }
+        session.outputDrainRunnable = runnable
+        imageHandler.postDelayed(runnable, session.outputIntervalMs.toLong())
+    }
+
+    private fun acquireAndConsumeLatestLocked(session: SessionResources) {
+        var image: Image? = null
+        try {
+            image = session.reader.acquireLatestImage() ?: return
+            val now = SystemClock.elapsedRealtime()
+            session.acquiredFrameTimes.addLast(now)
+            trimMetricWindow(session.acquiredFrameTimes, now)
+            consumeImageLocked(session, image)
+        } catch (error: Exception) {
+            recordDiagnostic("Failed to acquire latest ImageReader frame; displayId=${session.display.display.displayId}.", error)
+        } finally {
+            image?.close()
+        }
+    }
+
+    private fun consumeImageLocked(session: SessionResources, image: Image) {
+        val now = SystemClock.elapsedRealtime()
+        if (session.frameSamplingEnabled && now - session.lastFrameSampleAt >= FRAME_SAMPLE_INTERVAL_MS) {
+            session.lastFrameSampleAt = now
+            try {
+                val fingerprint = fingerprint(image)
+                val previous = session.lastFrameFingerprint
+                if (previous == null || FrozenFrameDomain.hasMeaningfulChange(previous, fingerprint)) {
+                    session.lastFrameChangeAt = now
+                }
+                session.lastFrameFingerprint = fingerprint
+                session.latestFrameSample = imageToPreviewJpeg(image, session.frameSampleMaxLongSide, FRAME_SAMPLE_JPEG_QUALITY)
+            } catch (error: Exception) {
+                recordDiagnostic("Could not sample frame for display ${session.display.display.displayId}.", error)
+            }
+        }
+        if (session.previewEnabled && now - session.lastPreviewFrameAt >= PREVIEW_FRAME_INTERVAL_MS) {
+            session.lastPreviewFrameAt = now
+            try {
+                session.latestPreviewFrame = imageToPreviewJpeg(image, PREVIEW_MAX_WIDTH, PREVIEW_JPEG_QUALITY)
+            } catch (error: Exception) {
+                recordDiagnostic("Could not encode live preview frame; displayId=${session.display.display.displayId}.", error)
+            }
+        }
+        session.screenshotWaiter?.takeIf { !it.isDone }?.let { waiter ->
+            try {
+                waiter.complete(imageToJpeg(image))
+            } catch (error: Exception) {
+                waiter.completeExceptionally(error)
+            }
+        }
+    }
+
+    override fun getDisplayPreviewFrame(displayId: Int): ByteArray = synchronized(this) {
+        val session = sessions[displayId]
+            ?: throw IllegalStateException("Cannot read preview: display $displayId is not active.")
+        if (!session.previewEnabled && !session.saverEnabled) {
+            throw IllegalStateException("Live preview is disabled for display $displayId.")
+        }
+        session.latestPreviewFrame?.copyOf() ?: byteArrayOf()
+    }
+
+    override fun startDisplay(width: Int, height: Int, densityDpi: Int, targetPackage: String?): Int {
+        synchronized(this) {
+            if (width !in 320..4096 || height !in 320..4096 || densityDpi !in 120..640) {
+                lastError = "Invalid display dimensions or density: ${width}x$height @ $densityDpi dpi."
+                recordDiagnostic(lastError)
+                return -1
+            }
+            val existingBufferBytes = sessions.values.sumOf {
+                SessionDomain.estimatedDisplayBufferBytes(it.width, it.height)
+            }
+            if (!SessionDomain.canAllocateDisplayBuffers(existingBufferBytes, width, height)) {
+                lastError = "Display ${width}x$height exceeds the per-display or total image-buffer budget."
+                recordDiagnostic(lastError)
+                return -1
+            }
+
+            val reader = try {
+                ImageReader.newInstance(
+                    width,
+                    height,
+                    PixelFormat.RGBA_8888,
+                    SessionDomain.DISPLAY_BUFFER_COUNT,
+                )
+            } catch (error: Exception) {
+                lastError = "ImageReader allocation failed: ${error.message}"
+                recordDiagnostic("Could not allocate ImageReader ${width}x$height.", error)
+                return -1
+            }
+            reader.setOnImageAvailableListener(::drainImages, imageHandler)
+
+            val display = createVirtualDisplayWithFallback(reader, densityDpi)
+            if (display == null) {
+                reader.setOnImageAvailableListener(null, null)
+                reader.close()
+                return -1
+            }
+
+            val displayId = display.display.displayId
+            if (!targetPackage.isNullOrBlank()) {
+                try {
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage(targetPackage)
+                    val component = launchIntent?.component
+                        ?: throw IllegalStateException("No launchable activity was found for $targetPackage.")
+                    launchOnDisplay(component.flattenToShortString(), displayId)
+                } catch (error: Exception) {
+                    lastError = "Display $displayId was created, but launching $targetPackage failed: ${error.message}"
+                    recordDiagnostic(lastError, error)
+                    releaseDisplay(display, reader)
+                    return -1
+                }
+            }
+
+            sessions[displayId] = SessionResources(display, reader, width, height, densityDpi, targetPackage)
+            lastError = ""
+            recordDiagnostic("Virtual display created successfully; displayId=$displayId.")
+            return displayId
+        }
+    }
+
+    override fun stopDisplay(displayId: Int) {
+        synchronized(this) {
+            val session = sessions[displayId] ?: return
+            var removedCount = 0
+            while (true) {
+                val batch = queryTasksOnDisplay(displayId)
+                if (batch.isEmpty()) break
+                batch.forEach { task ->
+                    check(queryTasksOnDisplay(displayId).any { it.taskId == task.taskId }) {
+                        "Task ${task.taskId} moved off display $displayId before it could be closed."
+                    }
+                    val removed = removeTaskFromSystem(task.taskId)
+                    check(removed || queryTasksOnDisplay(displayId).none { it.taskId == task.taskId }) {
+                        "Android did not close task ${task.taskId}; keeping display $displayId active to avoid moving it to the main screen."
+                    }
+                    removedCount++
+                }
+            }
+            sessions.remove(displayId)
+            session.outputDrainRunnable?.let(imageHandler::removeCallbacks)
+            releaseDisplay(session.display, session.reader)
+            recordDiagnostic("Stopped display $displayId after closing $removedCount hosted task(s).")
+        }
+    }
+
+    override fun getActiveDisplayIds(): IntArray = synchronized(this) { sessions.keys.toIntArray() }
+
+    override fun isDisplayAlive(displayId: Int): Boolean = synchronized(this) {
+        sessions.containsKey(displayId) && getDisplayManager().getDisplay(displayId) != null
+    }
+
+    override fun getLastError(): String = lastError
+
+    override fun getBackendInfo(): String = buildString {
+        appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+        appendLine("Manufacturer/display: ${Build.MANUFACTURER} / ${Build.DISPLAY}")
+        appendLine("Backend uid: ${identityContext.backendUid}")
+        appendLine("Backend process: ${Application.getProcessName()}")
+        appendLine("App context package: ${context.packageName}")
+        appendLine("Identity context package: ${identityContext.packageName}")
+        appendLine("Identity context opPackageName: ${identityContext.opPackageName}")
+        appendLine("Identity attribution uid/package: ${identityContext.attributionSource.uid}/${identityContext.attributionSource.packageName}")
+        appendLine("AOSP package argument source: Context.getPackageName()")
+    }
+
+    override fun getDiagnosticsLog(): String = synchronized(diagnosticBuffer) {
+        diagnosticBuffer.toString().ifBlank { "No backend diagnostics recorded yet." }
+    }
+
+    override fun clearDiagnostics() {
+        synchronized(diagnosticBuffer) { diagnosticBuffer.setLength(0) }
+    }
+
+    override fun runDisplayDiagnostics(width: Int, height: Int, densityDpi: Int): String {
+        recordDiagnostic("Display diagnostic requested for ${width}x$height @ $densityDpi dpi.")
+        val existingBufferBytes = synchronized(this) {
+            sessions.values.sumOf { SessionDomain.estimatedDisplayBufferBytes(it.width, it.height) }
+        }
+        if (width !in 320..4096 || height !in 320..4096 || densityDpi !in 120..640 ||
+            !SessionDomain.canAllocateDisplayBuffers(existingBufferBytes, width, height)
+        ) {
+            lastError = "Diagnostic display ${width}x$height @ $densityDpi dpi exceeds the supported resource budget."
+            recordDiagnostic(lastError)
+            return "Display diagnostic FAILED.\n$lastError"
+        }
+        val reader = try {
+            ImageReader.newInstance(
+                width,
+                height,
+                PixelFormat.RGBA_8888,
+                SessionDomain.DISPLAY_BUFFER_COUNT,
+            )
+        } catch (error: Exception) {
+            lastError = "Diagnostic ImageReader allocation failed: ${error.message}"
+            recordDiagnostic(lastError, error)
+            return lastError
+        }
+        reader.setOnImageAvailableListener(::drainImages, imageHandler)
+
+        val display = createVirtualDisplayWithFallback(reader, densityDpi)
+        if (display == null) {
+            reader.setOnImageAvailableListener(null, null)
+            reader.close()
+            return "Display diagnostic FAILED.\n$lastError"
+        }
+
+        val displayId = display.display.displayId
+        releaseDisplay(display, reader)
+        lastError = ""
+        val success = "Display diagnostic PASSED: created and released virtual display $displayId."
+        recordDiagnostic(success)
+        return success
+    }
+
+    override fun attachViewerSurface(displayId: Int, surface: Surface?) {
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot attach viewer: display $displayId is not active.")
+            requireNotNull(surface) { "Cannot attach viewer: Surface is null." }
+            check(surface.isValid) { "Cannot attach viewer: Surface is invalid." }
+            try {
+                session.display.setSurface(surface)
+                session.viewerSurface = surface
+                applyOutputPacingLocked(session)
+                recordDiagnostic("Viewer Surface attached; displayId=$displayId.")
+            } catch (error: Exception) {
+                lastError = describeInjectionFailure("attach viewer Surface", displayId, error)
+                recordDiagnostic(lastError, error)
+                throw IllegalStateException(lastError, error)
+            }
+        }
+    }
+
+    override fun detachViewerSurface(displayId: Int) {
+        synchronized(this) {
+            val session = sessions[displayId] ?: return
+            try {
+                session.display.setSurface(session.reader.surface)
+                session.viewerSurface = null
+                applyOutputPacingLocked(session)
+                recordDiagnostic("Viewer Surface detached; persistent ImageReader restored; displayId=$displayId.")
+            } catch (error: Exception) {
+                lastError = "Could not restore persistent ImageReader Surface for display $displayId: ${error.message}"
+                recordDiagnostic(lastError, error)
+                throw IllegalStateException(lastError, error)
+            }
+        }
+    }
+
+    override fun injectMotionEvent(displayId: Int, event: MotionEvent?): Boolean =
+        injectInput(displayId, event, "MotionEvent")
+
+    override fun injectKeyEvent(displayId: Int, event: KeyEvent?): Boolean =
+        injectInput(displayId, event, "KeyEvent")
+
+    override fun resizeDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Boolean {
+        require(width in 320..4096 && height in 320..4096 && densityDpi in 120..640) {
+            "Invalid display dimensions: ${width}x$height @ $densityDpi dpi."
+        }
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot resize: display $displayId is not active.")
+            if (session.width == width && session.height == height && session.densityDpi == densityDpi) {
+                return true
+            }
+            val existingBufferBytes = sessions.values
+                .filterNot { it === session }
+                .sumOf { SessionDomain.estimatedDisplayBufferBytes(it.width, it.height) }
+            check(SessionDomain.canAllocateDisplayBuffers(existingBufferBytes, width, height)) {
+                "Display ${width}x$height exceeds the per-display or total image-buffer budget."
+            }
+            val replacement = ImageReader.newInstance(
+                width,
+                height,
+                PixelFormat.RGBA_8888,
+                SessionDomain.DISPLAY_BUFFER_COUNT,
+            )
+            val previousReader = session.reader
+            try {
+                check(session.screenshotWaiter == null) {
+                    "Cannot resize display $displayId while a screenshot is being captured."
+                }
+                session.display.resize(width, height, densityDpi)
+                val viewerSurface = session.viewerSurface?.takeIf { it.isValid }
+                session.display.setSurface(viewerSurface ?: replacement.surface)
+                if (viewerSurface == null) session.viewerSurface = null
+                session.reader = replacement
+                session.width = width
+                session.height = height
+                session.latestPreviewFrame = null
+                session.lastPreviewFrameAt = 0L
+                applyOutputPacingLocked(session)
+                recordDiagnostic("Display resized; displayId=$displayId; size=${width}x$height; dpi=$densityDpi.")
+                releaseReader(previousReader)
+                return true
+            } catch (error: Exception) {
+                releaseReader(replacement)
+                lastError = "Could not resize display $displayId to ${width}x$height @ $densityDpi dpi: ${error.message}"
+                recordDiagnostic(lastError, error)
+                throw IllegalStateException(lastError, error)
+            }
+        }
+    }
+
+    override fun getDisplaySize(displayId: Int): IntArray = synchronized(this) {
+        val display = getDisplayManager().getDisplay(displayId)
+            ?: return@synchronized intArrayOf()
+        val mode = display.mode
+        val session = sessions[displayId]
+        intArrayOf(
+            mode.physicalWidth,
+            mode.physicalHeight,
+            session?.densityDpi ?: 320,
+        )
+    }
+
+    override fun getDisplayTargetPackage(displayId: Int): String =
+        synchronized(this) { sessions[displayId]?.targetPackage.orEmpty() }
+
+    override fun getRunningTasks(displayId: Int): String {
+        try {
+            val encoded = queryTasksOnDisplay(displayId).mapNotNull { task ->
+                val component = task.component ?: return@mapNotNull null
+                DisplayTask(task.taskId, component.packageName, component.flattenToShortString())
+            }
+            val result = SessionDomain.encodeTasks(encoded)
+            recordDiagnostic("Enumerated ${encoded.size} tasks on display $displayId.")
+            return result
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            recordDiagnostic("Task enumeration failed on display $displayId.", cause)
+            throw IllegalStateException(
+                "Could not enumerate tasks on display $displayId: ${cause.message}",
+                cause,
+            )
+        }
+    }
+
+    override fun removeTask(displayId: Int, taskId: Int): Boolean {
+        try {
+            requireTaskOnDisplay(displayId, taskId)
+            val removed = removeTaskFromSystem(taskId)
+            recordDiagnostic("removeTask taskId=$taskId displayId=$displayId result=$removed.")
+            return removed
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            recordDiagnostic("Task removal failed; taskId=$taskId displayId=$displayId.", cause)
+            throw IllegalStateException(
+                "Could not close task $taskId on display $displayId: ${cause.message}",
+                cause,
+            )
+        }
+    }
+
+    override fun bringTaskToFront(displayId: Int, taskId: Int): Boolean {
+        try {
+            requireTaskOnDisplay(displayId, taskId)
+            val service = activityTaskManagerService()
+            activityTaskManagerMethod("setFocusedTask", Int::class.javaPrimitiveType).invoke(service, taskId)
+            recordDiagnostic("Focused taskId=$taskId on displayId=$displayId.")
+            return true
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            recordDiagnostic("Bringing task to front failed; taskId=$taskId displayId=$displayId.", cause)
+            throw IllegalStateException(
+                "Could not bring task $taskId to the front on display $displayId: ${cause.message}",
+                cause,
+            )
+        }
+    }
+
+    override fun forceStopPackage(packageName: String?) {
+        require(!packageName.isNullOrBlank()) { "Package name is empty." }
+        require(LaunchLinkDomain.validatePackageName(packageName)) {
+            "Invalid package name: $packageName"
+        }
+        try {
+            val result = runCommand(listOf("am", "force-stop", packageName))
+            recordDiagnostic("Force-stopped package=$packageName; output=$result")
+        } catch (error: Exception) {
+            recordDiagnostic("Force-stop failed for package=$packageName.", error)
+            throw IllegalStateException("Could not force-stop $packageName: ${error.message}", error)
+        }
+    }
+
+    override fun runPackageManagementCommand(arguments: Array<out String>?): String {
+        val args = arguments?.toList() ?: throw IllegalArgumentException("Package-management arguments are missing.")
+        require(args.size in 3..6) { "Unsupported package-management command." }
+        val packageName = args.firstOrNull { it.contains('.') && !it.startsWith("-") }
+            ?.removePrefix("+")
+            ?.removePrefix("-")
+        require(packageName == null || LaunchLinkDomain.validatePackageName(packageName)) {
+            "Invalid package name in package-management command."
+        }
+        val allowed = when {
+            args == listOf("cmd", "deviceidle", "whitelist") -> true
+            args.size == 4 &&
+                args.take(3) == listOf("cmd", "deviceidle", "whitelist") &&
+                (args[3].startsWith("+") || args[3].startsWith("-")) ->
+                LaunchLinkDomain.validatePackageName(args[3].drop(1))
+            args.size == 5 && args.take(3) == listOf("cmd", "appops", "get") &&
+                LaunchLinkDomain.validatePackageName(args[3]) &&
+                args[4] in setOf("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND", "PLAY_AUDIO") -> true
+            args.size == 6 && args.take(3) == listOf("cmd", "appops", "set") &&
+                LaunchLinkDomain.validatePackageName(args[3]) &&
+                args[4] in setOf("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND", "PLAY_AUDIO") &&
+                args[5] in setOf("allow", "ignore", "deny", "default", "foreground") -> true
+            args.size == 3 && args.take(2) == listOf("am", "get-standby-bucket") &&
+                LaunchLinkDomain.validatePackageName(args[2]) -> true
+            args.size == 4 && args.take(2) == listOf("am", "set-standby-bucket") &&
+                LaunchLinkDomain.validatePackageName(args[2]) &&
+                args[3] in setOf("active", "working_set", "frequent", "rare", "restricted", "never") -> true
+            else -> false
+        }
+        require(allowed) { "Package-management command is not allow-listed." }
+        return runCommand(args)
+    }
+
+    @SuppressLint("BlockedPrivateApi")
+    private fun activityTaskManagerService(): Any {
+        val serviceClass = Class.forName("android.app.ActivityTaskManager")
+        check(
+            HiddenApiBypass.addHiddenApiExemptions(
+                "Landroid/app/ActivityTaskManager;",
+                "Landroid/app/IActivityTaskManager;",
+                "Landroid/app/ActivityManager\$RunningTaskInfo;",
+                "Landroid/app/TaskInfo;",
+            ),
+        ) { "HiddenApiBypass rejected the activity-task API exemptions." }
+        val accessor = serviceClass.getDeclaredMethod("getService")
+        accessor.isAccessible = true
+        return accessor.invoke(null)
+            ?: throw IllegalStateException("ActivityTaskManager returned no service binder.")
+    }
+
+    private fun activityTaskManagerMethod(name: String, vararg parameterTypes: Class<*>?): Method =
+        Class.forName("android.app.IActivityTaskManager")
+            .getDeclaredMethod(name, *parameterTypes)
+            .also { it.isAccessible = true }
+
+    private fun queryTasksOnDisplay(displayId: Int): List<TaskOnDisplay> {
+        checkDisplayExists(displayId, "enumerate tasks")
+        val service = activityTaskManagerService()
+        val method = activityTaskManagerMethod(
+            "getTasks",
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+        val tasks = method.invoke(service, 100, false, true, displayId) as? List<*>
+            ?: throw IllegalStateException("IActivityTaskManager.getTasks returned no task list.")
+        return tasks.mapNotNull { task ->
+            task ?: return@mapNotNull null
+            val taskId = readTaskField(task, "taskId") as? Int
+                ?: throw IllegalStateException("A system task is missing its taskId.")
+            val taskDisplayId = readTaskField(task, "displayId") as? Int
+                ?: throw IllegalStateException("Task $taskId is missing its displayId.")
+            if (taskDisplayId != displayId) return@mapNotNull null
+            val component = (readTaskField(task, "topActivity")
+                ?: readTaskField(task, "baseActivity")) as? android.content.ComponentName
+            TaskOnDisplay(taskId, component)
+        }
+    }
+
+    private fun removeTaskFromSystem(taskId: Int): Boolean {
+        val service = activityTaskManagerService()
+        val method = activityTaskManagerMethod("removeTask", Int::class.javaPrimitiveType)
+        return method.invoke(service, taskId) as? Boolean
+            ?: throw IllegalStateException("IActivityTaskManager.removeTask returned an invalid result.")
+    }
+
+    private fun readTaskField(task: Any, name: String): Any? {
+        var type: Class<*>? = task.javaClass
+        while (type != null) {
+            val currentType = type
+            val field = runCatching { currentType.getDeclaredField(name) }.getOrNull()
+            if (field != null) {
+                field.isAccessible = true
+                return field.get(task)
+            }
+            type = currentType.superclass
+        }
+        throw NoSuchFieldException("${task.javaClass.name}.$name")
+    }
+
+    private fun checkDisplayExists(displayId: Int, action: String) {
+        check(synchronized(this) { sessions.containsKey(displayId) } &&
+            getDisplayManager().getDisplay(displayId) != null
+        ) { "Cannot $action: display $displayId is no longer active." }
+    }
+
+    private fun requireTaskOnDisplay(displayId: Int, taskId: Int) {
+        check(SessionDomain.parseDisplayTasks(getRunningTasks(displayId)).any { it.taskId == taskId }) {
+            "Task $taskId is not currently on display $displayId."
+        }
+    }
+
+    private fun runCommand(command: List<String>): String {
+        recordDiagnostic("Executing command=${command.joinToString(" ")}.")
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val output = ByteArrayOutputStream()
+        val outputThread = Thread({
+            process.inputStream.use { it.copyTo(output) }
+        }, "AFKScreen-command-output").apply { isDaemon = true; start() }
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            outputThread.join(1_000)
+            throw IllegalStateException(
+                "Command timed out: ${command.joinToString(" ")}; output=${output.toString(Charsets.UTF_8.name())}",
+            )
+        }
+        outputThread.join(1_000)
+        val result = output.toString(Charsets.UTF_8.name()).trim()
+        val exitCode = process.exitValue()
+        recordDiagnostic("Command exitCode=$exitCode; output=$result")
+        if (exitCode != 0 || result.contains("Error:", ignoreCase = true)) {
+            throw IllegalStateException(
+                "Command failed (exit=$exitCode): ${command.joinToString(" ")}; output=$result",
+            )
+        }
+        return result
+    }
+
+    override fun launchPackageOnDisplay(displayId: Int, packageName: String?) {
+        require(!packageName.isNullOrBlank()) { "Target package is empty." }
+        require(LaunchLinkDomain.validatePackageName(packageName)) { "Invalid Android package name: $packageName" }
+        if (!synchronized(this) { sessions.containsKey(displayId) }) {
+            throw IllegalStateException("Cannot launch $packageName: display $displayId is not active.")
+        }
+        try {
+            val component = context.packageManager.getLaunchIntentForPackage(packageName)?.component
+                ?: throw IllegalStateException("No launchable activity was found for $packageName.")
+            launchOnDisplay(component.flattenToShortString(), displayId)
+        } catch (error: Exception) {
+            lastError = "Could not launch $packageName on display $displayId: ${error.message}"
+            recordDiagnostic(lastError, error)
+            throw IllegalStateException(lastError, error)
+        }
+    }
+
+    override fun launchUriOnDisplay(displayId: Int, packageName: String?, launchUri: String?): Boolean {
+        require(!packageName.isNullOrBlank()) { "Target package is empty." }
+        require(LaunchLinkDomain.validatePackageName(packageName)) { "Invalid Android package name: $packageName" }
+        val validatedUri = when (val result = LaunchLinkDomain.validate(launchUri.orEmpty())) {
+            is LaunchLinkValidation.Valid -> result.uri
+            is LaunchLinkValidation.Invalid -> throw IllegalArgumentException(result.reason)
+        }
+        if (!synchronized(this) { sessions.containsKey(displayId) }) {
+            throw IllegalStateException("Cannot launch a link: display $displayId is not active.")
+        }
+
+        val command = listOf(
+            "am",
+            "start",
+            "-W",
+            "--display",
+            displayId.toString(),
+            "-a",
+            Intent.ACTION_VIEW,
+            "-d",
+            validatedUri,
+            "-p",
+            packageName,
+        )
+        return try {
+            runActivityManagerCommand(command)
+            recordDiagnostic("Opened launch URI for $packageName on display $displayId.")
+            true
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            recordDiagnostic("Launch URI was not handled by $packageName on display $displayId.", cause)
+            false
+        }
+    }
+
+    override fun captureScreenshot(displayId: Int): ByteArray {
+        val (session, waiter, viewerSurface) = synchronized(this) {
+            val active = sessions[displayId]
+                ?: throw IllegalStateException("Cannot capture screenshot: display $displayId is not active.")
+            check(active.screenshotWaiter == null) {
+                "A screenshot is already in progress for display $displayId."
+            }
+            val screenshotWaiter = CompletableFuture<ByteArray>()
+            val previousSurface = active.viewerSurface
+            active.display.setSurface(active.reader.surface)
+            active.screenshotWaiter = screenshotWaiter
+            Triple(active, screenshotWaiter, previousSurface)
+        }
+        try {
+            val jpeg = waiter.get(SCREENSHOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            recordDiagnostic("Screenshot captured; displayId=$displayId; bytes=${jpeg.size}.")
+            return jpeg
+        } catch (error: Exception) {
+            val cause = (error as? java.util.concurrent.ExecutionException)?.cause ?: error
+            if (cause is Exception) throw cause
+            throw IllegalStateException("Screenshot capture failed for display $displayId.", cause)
+        } finally {
+            synchronized(this) {
+                session.screenshotWaiter = null
+                try {
+                    session.display.setSurface(viewerSurface?.takeIf { it.isValid } ?: session.reader.surface)
+                } catch (restoreError: Exception) {
+                    recordDiagnostic("Could not restore display output after screenshot; displayId=$displayId.", restoreError)
+                }
+            }
+        }
+    }
+
+    override fun launchHomeOnDisplay(displayId: Int) {
+        if (!synchronized(this) { sessions.containsKey(displayId) }) {
+            throw IllegalStateException("Cannot launch home: display $displayId is not active.")
+        }
+        runActivityManagerCommand(
+            listOf(
+                "am", "start", "-W", "--display", displayId.toString(),
+                "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.HOME",
+            ),
+        )
+    }
+
+    override fun setViewerFrameRate(displayId: Int, framesPerSecond: Int) {
+        require(framesPerSecond == 30 || framesPerSecond == 60) {
+            "Viewer frame-rate cap must be 30 or 60 fps."
+        }
+        val surface = synchronized(this) {
+            sessions[displayId]?.viewerSurface
+                ?: throw IllegalStateException("Viewer Surface is not attached to display $displayId.")
+        }
+        try {
+            surface.setFrameRate(
+                framesPerSecond.toFloat(),
+                Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+            )
+            recordDiagnostic("Viewer frame-rate hint set to $framesPerSecond fps; displayId=$displayId.")
+        } catch (error: Exception) {
+            recordDiagnostic("Could not set viewer frame-rate hint; displayId=$displayId.", error)
+            throw IllegalStateException("Could not set viewer frame rate: ${error.message}", error)
+        }
+    }
+
+    private fun <T : InputEvent> injectInput(displayId: Int, event: T?, kind: String): Boolean {
+        requireNotNull(event) { "$kind was null." }
+        if (!synchronized(this) { sessions.containsKey(displayId) }) {
+            throw IllegalStateException("Cannot inject $kind: display $displayId is not active.")
+        }
+        try {
+            setInputDisplayId(event, displayId)
+            val inputManager = identityContext.getSystemService(Context.INPUT_SERVICE) as? InputManager
+                ?: throw IllegalStateException("InputManager is unavailable in backend uid ${Process.myUid()}.")
+            val injected = injectInputManagerEvent(inputManager, event)
+            if (!injected) {
+                throw IllegalStateException("InputManager.injectInputEvent returned false for display $displayId.")
+            }
+            return true
+        } catch (error: Exception) {
+            val detail = describeInjectionFailure("$kind injection", displayId, error)
+            lastError = detail
+            recordDiagnostic(detail, error)
+            throw IllegalStateException(detail, error)
+        } finally {
+            when (event) {
+                is MotionEvent -> event.recycle()
+                is KeyEvent -> Unit
+            }
+        }
+    }
+
+    @SuppressLint("BlockedPrivateApi")
+    private fun setInputDisplayId(event: InputEvent, displayId: Int) {
+        val setter = inputDisplayIdSetter ?: synchronized(this) {
+            inputDisplayIdSetter ?: try {
+                InputEvent::class.java.getDeclaredMethod(
+                    "setDisplayId",
+                    Int::class.javaPrimitiveType,
+                ).also {
+                    it.isAccessible = true
+                    inputDisplayIdSetter = it
+                }
+            } catch (reflectionError: Exception) {
+            recordDiagnostic(
+                "Regular reflection could not set InputEvent displayId; trying scoped hidden-API bypass.",
+                reflectionError,
+            )
+                try {
+                check(
+                    HiddenApiBypass.addHiddenApiExemptions(
+                        "Landroid/view/InputEvent;",
+                    ),
+                ) { "HiddenApiBypass rejected the InputEvent exemption." }
+                    HiddenApiBypass.getDeclaredMethod(
+                    InputEvent::class.java,
+                    "setDisplayId",
+                    Int::class.javaPrimitiveType,
+                    ).also { inputDisplayIdSetter = it }
+                } catch (bypassError: Exception) {
+                    throw IllegalStateException(
+                        "Could not assign target displayId=$displayId to the input event.",
+                        bypassError,
+                    )
+                }
+            }
+        }
+        try {
+            setter.invoke(event, displayId)
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            throw IllegalStateException("Could not assign target displayId=$displayId to the input event.", cause)
+        }
+    }
+
+    private fun injectInputManagerEvent(inputManager: InputManager, event: InputEvent): Boolean {
+        try {
+            val method = inputInjectionMethod ?: synchronized(this) {
+                inputInjectionMethod ?: InputManager::class.java.getDeclaredMethod(
+                    "injectInputEvent",
+                    InputEvent::class.java,
+                    Int::class.javaPrimitiveType,
+                ).also {
+                    it.isAccessible = true
+                    inputInjectionMethod = it
+                }
+            }
+            return method.invoke(inputManager, event, INJECT_INPUT_EVENT_MODE_ASYNC) as? Boolean
+                ?: throw IllegalStateException("InputManager.injectInputEvent returned an invalid result.")
+        } catch (reflectionError: Exception) {
+            val cause = (reflectionError as? java.lang.reflect.InvocationTargetException)?.targetException
+            if (cause is SecurityException) throw cause
+            recordDiagnostic(
+                "Regular reflection could not invoke InputManager.injectInputEvent; trying scoped hidden-API bypass.",
+                reflectionError,
+            )
+            try {
+                check(
+                    HiddenApiBypass.addHiddenApiExemptions(
+                        "Landroid/hardware/input/InputManager;",
+                    ),
+                ) { "HiddenApiBypass rejected the InputManager exemption." }
+                val method = inputInjectionMethod ?: synchronized(this) {
+                    inputInjectionMethod ?: HiddenApiBypass.getDeclaredMethod(
+                        InputManager::class.java,
+                        "injectInputEvent",
+                        InputEvent::class.java,
+                        Int::class.javaPrimitiveType,
+                    ).also { inputInjectionMethod = it }
+                }
+                return try {
+                    method.invoke(inputManager, event, INJECT_INPUT_EVENT_MODE_ASYNC) as? Boolean
+                        ?: throw IllegalStateException("InputManager.injectInputEvent returned an invalid result.")
+                } catch (invokeError: java.lang.reflect.InvocationTargetException) {
+                    throw invokeError.targetException
+                }
+            } catch (bypassError: Exception) {
+                throw bypassError
+            }
+        }
+    }
+
+    private fun describeInjectionFailure(action: String, displayId: Int, error: Exception): String {
+        val securityHint = if (generateSequence<Throwable>(error) { it.cause }
+                .any { it is SecurityException && it.message.orEmpty().contains("INJECT_EVENTS", true) }
+        ) {
+            " HyperOS may require enabling Developer options > USB debugging (Security settings)."
+        } else {
+            ""
+        }
+        return "$action failed: sdk=${Build.VERSION.SDK_INT}; manufacturer=${Build.MANUFACTURER}; " +
+            "display=${Build.DISPLAY}; uid=${Process.myUid()}; displayId=$displayId;" +
+            "$securityHint\n${describeThrowable(error)}"
+    }
+
+    override fun exit() {
+        synchronized(this) {
+            sessions.values.forEach {
+                it.outputDrainRunnable?.let(imageHandler::removeCallbacks)
+                releaseDisplay(it.display, it.reader)
+            }
+            sessions.clear()
+            imageThread.quitSafely()
+        }
+    }
+
+    override fun destroy() {
+        exit()
+    }
+
+    private fun getDisplayManager(): DisplayManager {
+        identityDisplayManager?.let { return it }
+        synchronized(this) {
+            identityDisplayManager?.let { return it }
+            val constructorError: Exception
+            try {
+                val constructor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+                constructor.isAccessible = true
+                return constructor.newInstance(identityContext).also { identityDisplayManager = it }
+            } catch (error: Exception) {
+                constructorError = error
+                recordDiagnostic(
+                    "Normal reflection could not construct DisplayManager with BackendIdentityContext; " +
+                        "attempting a narrowly scoped hidden-API bypass.",
+                    error,
+                )
+            }
+
+            return try {
+                val exempted = HiddenApiBypass.addHiddenApiExemptions(
+                    "Landroid/hardware/display/DisplayManager;",
+                )
+                if (!exempted) {
+                    throw IllegalStateException("HiddenApiBypass rejected the DisplayManager exemption.")
+                }
+                val manager = HiddenApiBypass.getDeclaredConstructor(
+                    DisplayManager::class.java,
+                    Context::class.java,
+                ).newInstance(identityContext) as DisplayManager
+                identityDisplayManager = manager
+                manager
+            } catch (error: Exception) {
+                lastError = "Could not create an identity-bound DisplayManager: ${error.message}"
+                recordDiagnostic(
+                    "DisplayManager constructor failed with regular reflection and the scoped hidden-API bypass. " +
+                        "Original reflection failure: ${describeThrowable(constructorError)}",
+                    error,
+                )
+                throw IllegalStateException(lastError, error)
+            }
+        }
+    }
+
+    private fun createVirtualDisplayWithFallback(reader: ImageReader, densityDpi: Int): VirtualDisplay? {
+        val publicFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val touch = readOptionalFlag("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH")
+        val trusted = readOptionalFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED")
+        val ownGroup = readOptionalFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")
+
+        val attempts = listOf(
+            "preferred (public/own-content/touch/trusted/own-group)" to
+                (publicFlags or touch.value or trusted.value or ownGroup.value),
+            "fallback without TRUSTED (public/own-content/touch)" to
+                (publicFlags or touch.value),
+            "public and own-content only" to publicFlags,
+        ).distinctBy { it.second }
+        val errors = mutableListOf<String>()
+
+        for ((label, flags) in attempts) {
+            try {
+                logCreateAttempt(label, reader, densityDpi, flags)
+                val display = getDisplayManager().createVirtualDisplay(
+                    "AFK Screen",
+                    reader.width,
+                    reader.height,
+                    densityDpi,
+                    reader.surface,
+                    flags,
+                ) ?: throw IllegalStateException("DisplayManager.createVirtualDisplay returned null.")
+                recordDiagnostic("$label succeeded; displayId=${display.display.displayId}.")
+                return display
+            } catch (error: Exception) {
+                val detail = "$label failed:\n${describeThrowable(error)}"
+                errors += detail
+                recordDiagnostic(detail, error)
+            }
+        }
+
+        lastError = errors.joinToString("\n\n")
+        return null
+    }
+
+    private fun logCreateAttempt(label: String, reader: ImageReader, densityDpi: Int, flags: Int) {
+        val details = "createVirtualDisplay attempt=$label; sdk=${Build.VERSION.SDK_INT}; " +
+            "manufacturer=${Build.MANUFACTURER}; buildDisplay=${Build.DISPLAY}; uid=${Process.myUid()}; " +
+            "process=${Application.getProcessName()}; appContextPackage=${context.packageName}; " +
+            "packageName=${identityContext.packageName}; opPackageName=${identityContext.opPackageName}; " +
+            "attributionUid=${identityContext.attributionSource.uid}; " +
+            "attributionPackage=${identityContext.attributionSource.packageName}; " +
+            "flags=0x${flags.toString(16)}; width=${reader.width}; height=${reader.height}; dpi=$densityDpi"
+        recordDiagnostic(details)
+    }
+
+    private fun readOptionalFlag(name: String): FlagValue {
+        try {
+            val field = DisplayManager::class.java.getDeclaredField(name)
+            field.isAccessible = true
+            return FlagValue(field.getInt(null))
+        } catch (error: Exception) {
+            recordDiagnostic("Regular reflection could not read optional flag $name; attempting scoped bypass.", error)
+            return try {
+                val exempted = HiddenApiBypass.addHiddenApiExemptions(
+                    "Landroid/hardware/display/DisplayManager;",
+                )
+                if (!exempted) throw IllegalStateException("HiddenApiBypass rejected the DisplayManager exemption.")
+                val field = DisplayManager::class.java.getDeclaredField(name)
+                field.isAccessible = true
+                FlagValue(field.getInt(null))
+            } catch (bypassError: Exception) {
+                recordDiagnostic(
+                    "Optional flag $name is unavailable after the scoped hidden-API bypass; continuing without it.",
+                    bypassError,
+                )
+                FlagValue(0)
+            }
+        }
+    }
+
+    private fun launchOnDisplay(componentName: String, displayId: Int) {
+        val command = listOf("am", "start", "-W", "--display", displayId.toString(), "-n", componentName)
+        runActivityManagerCommand(command)
+    }
+
+    private fun drainImages(reader: ImageReader) {
+        synchronized(this) {
+            val session = sessions.values.firstOrNull { it.reader === reader }
+            if (session == null) {
+                drainUntrackedReaderLocked(reader)
+                return
+            }
+            if (session.saverEnabled && session.viewerSurface?.isValid != true) return
+            val now = SystemClock.elapsedRealtime()
+            session.consumerWakeTimes.addLast(now)
+            trimMetricWindow(session.consumerWakeTimes, now)
+            try {
+                while (true) {
+                    var image: Image? = null
+                    try {
+                        image = reader.acquireLatestImage() ?: break
+                        session.acquiredFrameTimes.addLast(SystemClock.elapsedRealtime())
+                        trimMetricWindow(session.acquiredFrameTimes, SystemClock.elapsedRealtime())
+                        consumeImageLocked(session, image)
+                    } finally {
+                        image?.close()
+                    }
+                }
+
+            } catch (error: Exception) {
+                recordDiagnostic("Failed while draining an ImageReader frame.", error)
+            }
+        }
+    }
+
+    private fun drainUntrackedReaderLocked(reader: ImageReader) {
+        try {
+            while (true) {
+                val image = reader.acquireLatestImage() ?: return
+                image.close()
+            }
+        } catch (error: Exception) {
+            recordDiagnostic("Failed while draining an untracked ImageReader frame.", error)
+        }
+    }
+
+    private fun imageToPreviewJpeg(image: Image, maxLongSide: Int, quality: Int): ByteArray {
+        val plane = image.planes.firstOrNull()
+            ?: throw IllegalStateException("ImageReader returned an image without pixel planes.")
+        val scaleX = kotlin.math.ceil(image.width / maxLongSide.toDouble()).toInt()
+        val scaleY = kotlin.math.ceil(image.height / maxLongSide.toDouble()).toInt()
+        val scale = maxOf(maxOf(1, scaleX), scaleY)
+        val width = (image.width + scale - 1) / scale
+        val height = (image.height + scale - 1) / scale
+        val buffer = plane.buffer
+        val pixels = IntArray(width * height)
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        for (y in 0 until height) {
+            val sourceY = minOf(y * scale, image.height - 1)
+            for (x in 0 until width) {
+                val sourceX = minOf(x * scale, image.width - 1)
+                val offset = sourceY * rowStride + sourceX * pixelStride
+                val red = buffer.get(offset).toInt() and 0xff
+                val green = buffer.get(offset + 1).toInt() and 0xff
+                val blue = buffer.get(offset + 2).toInt() and 0xff
+                val alpha = buffer.get(offset + 3).toInt() and 0xff
+                pixels[y * width + x] = Color.argb(alpha, red, green, blue)
+            }
+        }
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            ByteArrayOutputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+                    "Live preview JPEG encoding failed."
+                }
+                output.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun imageToJpeg(image: Image): ByteArray {
+        val plane = image.planes.firstOrNull()
+            ?: throw IllegalStateException("ImageReader returned an image without pixel planes.")
+        val buffer = plane.buffer
+        val pixels = IntArray(image.width * image.height)
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        for (y in 0 until image.height) {
+            val rowStart = y * rowStride
+            for (x in 0 until image.width) {
+                val offset = rowStart + x * pixelStride
+                val red = buffer.get(offset).toInt() and 0xff
+                val green = buffer.get(offset + 1).toInt() and 0xff
+                val blue = buffer.get(offset + 2).toInt() and 0xff
+                val alpha = buffer.get(offset + 3).toInt() and 0xff
+                pixels[y * image.width + x] = Color.argb(alpha, red, green, blue)
+            }
+        }
+        val bitmap = Bitmap.createBitmap(pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
+        try {
+            var current = bitmap
+            while (true) {
+                val encoded = ByteArrayOutputStream().use { output ->
+                    check(current.compress(Bitmap.CompressFormat.JPEG, 85, output)) {
+                        "Bitmap JPEG encoding failed."
+                    }
+                    output.toByteArray()
+                }
+                if (encoded.size <= MAX_SCREENSHOT_BYTES ||
+                    current.width <= MIN_SCREENSHOT_DIMENSION ||
+                    current.height <= MIN_SCREENSHOT_DIMENSION
+                ) {
+                    if (current !== bitmap) current.recycle()
+                    return encoded
+                }
+                val smaller = Bitmap.createScaledBitmap(
+                    current,
+                    (current.width * 0.8f).toInt().coerceAtLeast(MIN_SCREENSHOT_DIMENSION),
+                    (current.height * 0.8f).toInt().coerceAtLeast(MIN_SCREENSHOT_DIMENSION),
+                    true,
+                )
+                if (current !== bitmap) current.recycle()
+                current = smaller
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun runActivityManagerCommand(command: List<String>) {
+        recordDiagnostic("Executing activity-manager argv=${command.joinToString(" ")}.")
+        val process = try {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        } catch (error: IOException) {
+            recordDiagnostic("Could not start the activity-manager command.", error)
+            throw IllegalStateException("Could not start ${command.first()}: ${error.message}", error)
+        }
+        val output = ByteArrayOutputStream()
+        val outputThread = Thread({
+            process.inputStream.use { it.copyTo(output) }
+        }, "AFKScreen-am-output").apply { isDaemon = true; start() }
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            outputThread.join(1_000)
+            val detail = "Activity-manager command timed out: ${command.joinToString(" ")}; output=$output"
+            recordDiagnostic(detail)
+            throw IllegalStateException(detail)
+        }
+        outputThread.join(1_000)
+        val result = output.toString(Charsets.UTF_8.name()).trim()
+        val exitCode = process.exitValue()
+        recordDiagnostic("Activity-manager exitCode=$exitCode; output=$result")
+        if (exitCode != 0 || result.contains("Error:", ignoreCase = true) ||
+            result.contains("Exception", ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "Activity-manager command failed (exit=$exitCode): ${command.joinToString(" ")}; output=$result",
+            )
+        }
+    }
+
+    private fun releaseDisplay(display: VirtualDisplay, reader: ImageReader) {
+        try {
+            display.release()
+        } catch (error: Exception) {
+            recordDiagnostic("Could not release VirtualDisplay cleanly.", error)
+        }
+        releaseReader(reader)
+    }
+
+    private fun releaseReader(reader: ImageReader) {
+        try {
+            reader.setOnImageAvailableListener(null, null)
+            reader.close()
+        } catch (error: Exception) {
+            recordDiagnostic("Could not close ImageReader cleanly.", error)
+        }
+    }
+
+    private fun recordDiagnostic(message: String, error: Throwable? = null) {
+        val entry = buildString {
+            appendLine("${System.currentTimeMillis()} $message")
+            if (error != null) {
+                appendLine(describeThrowable(error))
+            }
+        }
+        synchronized(diagnosticBuffer) {
+            diagnosticBuffer.append(entry)
+            if (diagnosticBuffer.length > MAX_DIAGNOSTIC_LENGTH) {
+                diagnosticBuffer.delete(0, diagnosticBuffer.length - MAX_DIAGNOSTIC_LENGTH)
+            }
+        }
+        if (error == null) {
+            Log.i(TAG, message)
+        } else {
+            Log.e(TAG, message, error)
+        }
+    }
+
+    private fun describeThrowable(error: Throwable): String {
+        val trace = StringWriter()
+        error.printStackTrace(PrintWriter(trace))
+        val causes = generateSequence(error) { it.cause }
+            .mapIndexed { index, cause ->
+                "cause[$index]=${cause.javaClass.name}: ${cause.message}"
+            }
+            .joinToString("\n")
+        return "$causes\nFull stack trace:\n$trace"
+    }
+
+    companion object {
+        private const val ACTIVITY_DUMP_TIMEOUT_SECONDS = 5L
+        private const val MAX_ACTIVITY_DUMP_BYTES = 1_000_000
+        private const val METRICS_WINDOW_MS = 5_000L
+        private const val METRICS_WINDOW_SECONDS = 5.0
+        private const val DEFAULT_SAVER_OUTPUT_INTERVAL_MS = 1_000
+        private val SAVER_OUTPUT_INTERVALS_MS = setOf(500, 1_000, 2_000, 5_000)
+        private const val TAG = "AFKScreen.UserService"
+        private const val MAX_DIAGNOSTIC_LENGTH = 100_000
+        private const val INJECT_INPUT_EVENT_MODE_ASYNC = 0
+        private const val SCREENSHOT_TIMEOUT_SECONDS = 8L
+        private const val PREVIEW_FRAME_INTERVAL_MS = 1_000L
+        private const val FRAME_SAMPLE_INTERVAL_MS = 1_000L
+        private const val PREVIEW_MAX_WIDTH = 360
+        private const val PREVIEW_MAX_HEIGHT = 640
+        private const val PREVIEW_JPEG_QUALITY = 72
+        private const val FRAME_SAMPLE_JPEG_QUALITY = 60
+        private const val MAX_SCREENSHOT_BYTES = 850_000
+        private const val MIN_SCREENSHOT_DIMENSION = 320
+    }
+}
