@@ -3488,7 +3488,9 @@ private fun Dashboard(activity: MainActivity) {
                                 SettingActionRow(
                                     title = "Open PocketScreen tools",
                                     onClick = {
-                                        startActivity(Intent(activity, com.hiderlab.vd.PocketScreenActivity::class.java))
+                                        activity.startActivity(
+                                            Intent(activity, com.hiderlab.vd.PocketScreenActivity::class.java),
+                                        )
                                     },
                                 )
                                 SettingActionRow(

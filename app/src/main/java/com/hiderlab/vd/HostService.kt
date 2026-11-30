@@ -17,6 +17,7 @@ import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import java.util.concurrent.atomic.AtomicBoolean
+import dev.afkscreen.R
 
 /** Foreground service: keeps this app's process alive while the hidden display is up. */
 class HostService : Service() {

@@ -720,12 +720,12 @@ class PocketScreenActivity : Activity() {
                 override fun getItem(position: Int): Any = shown[position]
                 override fun getItemId(position: Int) = position.toLong()
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                    val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).also {
+                    val row = (convertView as? LinearLayout) ?: LinearLayout(this@PocketScreenActivity).also {
                         it.orientation = LinearLayout.HORIZONTAL
                         it.gravity = Gravity.CENTER_VERTICAL
                         it.setPadding(dp(8), dp(10), dp(8), dp(10))
-                        it.addView(ImageView(this@MainActivity), LinearLayout.LayoutParams(dp(42), dp(42)))
-                        val tv = Ui.text(this@MainActivity, "", 16f, Ui.TEXT)
+                        it.addView(ImageView(this@PocketScreenActivity), LinearLayout.LayoutParams(dp(42), dp(42)))
+                        val tv = Ui.text(this@PocketScreenActivity, "", 16f, Ui.TEXT)
                         tv.isSingleLine = true
                         tv.ellipsize = TextUtils.TruncateAt.END
                         val lp = LinearLayout.LayoutParams(0, -2, 1f)
@@ -735,7 +735,7 @@ class PocketScreenActivity : Activity() {
                     val a = shown[position]
                     val iv = row.getChildAt(0) as ImageView
                     iv.tag = a.pkg
-                    val cached = Apps.icon(this@MainActivity, a.pkg) { b -> if (iv.tag == a.pkg) iv.setImageBitmap(b) }
+                    val cached = Apps.icon(this@PocketScreenActivity, a.pkg) { b -> if (iv.tag == a.pkg) iv.setImageBitmap(b) }
                     if (cached != null) iv.setImageBitmap(cached) else iv.setImageDrawable(null)
                     (row.getChildAt(1) as TextView).text = a.label
                     return row
