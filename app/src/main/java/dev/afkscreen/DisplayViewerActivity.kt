@@ -62,6 +62,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.awaitPointerEventScope
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -84,21 +88,24 @@ class DisplayViewerActivity : ComponentActivity() {
     private var displayHeight = 1280
     private var displayDensity = 320
     private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var keepScreenOnBeforeDim = false
     private var wakingWithVolumeDown = false
     var screenDimmed by mutableStateOf(false)
         private set
 
     fun toggleScreenDimmed() {
-        val attributes = window.attributes
         if (screenDimmed) {
-            attributes.screenBrightness = brightnessBeforeDim
-            screenDimmed = false
+            restoreScreenBrightness()
         } else {
+            val attributes = window.attributes
             brightnessBeforeDim = attributes.screenBrightness
+            keepScreenOnBeforeDim =
+                attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
             attributes.screenBrightness = 0f
+            window.attributes = attributes
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             screenDimmed = true
         }
-        window.attributes = attributes
     }
 
     private fun restoreScreenBrightness() {
@@ -106,6 +113,9 @@ class DisplayViewerActivity : ComponentActivity() {
         val attributes = window.attributes
         attributes.screenBrightness = brightnessBeforeDim
         window.attributes = attributes
+        if (!keepScreenOnBeforeDim) {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         screenDimmed = false
     }
 
@@ -921,6 +931,19 @@ private fun ViewerContent(
                 )
             }
         }
+        }
+        if (activity.screenDimmed) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            )
         }
     }
 
