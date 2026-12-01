@@ -3,6 +3,7 @@ package dev.afkscreen
 import android.app.Activity
 import android.content.Intent
 import android.content.Context
+import android.graphics.Matrix
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -19,7 +20,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -57,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -321,6 +320,14 @@ private fun ViewerContent(
         if (confirm) pendingStop = true else stopSession()
     }
 
+    fun returnToDashboard() {
+        activity.startActivity(
+            Intent(activity, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+        activity.finish()
+    }
+
     fun rotateDisplay() {
         val newWidth = height
         val newHeight = width
@@ -365,7 +372,7 @@ private fun ViewerContent(
     }
 
     LaunchedEffect(fullScreen) {
-        controlsVisible = !fullScreen
+        controlsVisible = true
         val controller = activity.window.insetsController ?: return@LaunchedEffect
         if (fullScreen) {
             controller.systemBarsBehavior =
@@ -387,6 +394,7 @@ private fun ViewerContent(
                     height = height,
                     motionEventQueue = motionEventQueue,
                     scope = scope,
+                    edgeToEdge = true,
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
                     onOutsideDoubleTap = { fullScreen = false },
@@ -398,6 +406,7 @@ private fun ViewerContent(
                     onKey = { injectKey(it) },
                     onRotate = { rotateDisplay() },
                     onToggleFullScreen = { fullScreen = false },
+                    onReturnHome = { returnToDashboard() },
                     onToggleKeyboard = { inputBarVisible = !inputBarVisible },
                     onApps = {
                         fullScreen = false
@@ -460,15 +469,11 @@ private fun ViewerContent(
                     Button(onClick = { injectKey(KeyEvent.KEYCODE_DEL) }, variant = AfkButtonVariant.TEXT) { Text("Delete") }
                 }
                 if (!controlsVisible) {
-                    EdgeSwipeReveal(
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = AfkSpacing.x6),
-                        fromTop = true,
-                        onReveal = { controlsVisible = true },
-                    )
-                    EdgeSwipeReveal(
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = AfkSpacing.x6),
-                        fromTop = false,
-                        onReveal = { controlsVisible = true },
+                    AfkIconButton(
+                        R.drawable.ic_more_vertical,
+                        "Show controls",
+                        { controlsVisible = true },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(AfkSpacing.x2),
                     )
                 }
             }
@@ -487,6 +492,7 @@ private fun ViewerContent(
                 onKey = { injectKey(it) },
                 onRotate = { rotateDisplay() },
                 onToggleFullScreen = { fullScreen = true },
+                onReturnHome = { returnToDashboard() },
                 onToggleKeyboard = { inputBarVisible = !inputBarVisible },
                 onApps = { showRunningApps = true },
                 onScreenshot = { saveScreenshot() },
@@ -871,6 +877,7 @@ private fun DisplayPreview(
     height: Int,
     motionEventQueue: Channel<MotionEvent>,
     scope: kotlinx.coroutines.CoroutineScope,
+    edgeToEdge: Boolean = false,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
     onOutsideDoubleTap: (() -> Unit)? = null,
@@ -881,16 +888,20 @@ private fun DisplayPreview(
         val ratio = width.toFloat() / height.toFloat()
         val viewWidth = if (maxWidth / ratio <= maxHeight) maxWidth else maxHeight * ratio
         val viewHeight = viewWidth / ratio
+        val viewModifier = Modifier.width(viewWidth).height(viewHeight)
         AndroidView(
-            modifier = Modifier.width(viewWidth).height(viewHeight)
-                .clip(RoundedCornerShape(AfkRadii.medium))
-                .border(
-                    BorderStroke(
-                        AfkBorders.hairlineWidth,
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha),
-                    ),
-                    RoundedCornerShape(AfkRadii.medium),
-                ),
+            modifier = if (edgeToEdge) {
+                viewModifier
+            } else {
+                viewModifier.clip(RoundedCornerShape(AfkRadii.medium))
+                    .border(
+                        BorderStroke(
+                            AfkBorders.hairlineWidth,
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha),
+                        ),
+                        RoundedCornerShape(AfkRadii.medium),
+                    )
+            },
             factory = { context ->
                 SurfaceView(context).apply {
                     holder.setFixedSize(width, height)
@@ -1015,48 +1026,6 @@ private fun DisplayPreview(
     }
 }
 
-@Composable
-private fun EdgeSwipeReveal(
-    modifier: Modifier,
-    fromTop: Boolean,
-    onReveal: () -> Unit,
-) {
-    val thresholdPx = with(LocalDensity.current) { AfkSizes.buttonHeight.toPx() }
-    val currentOnReveal by rememberUpdatedState(onReveal)
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(AfkSizes.buttonHeight)
-            .pointerInput(fromTop, thresholdPx) {
-                var distance = 0f
-                var revealed = false
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        distance = 0f
-                        revealed = false
-                    },
-                    onDragEnd = {
-                        distance = 0f
-                        revealed = false
-                    },
-                    onDragCancel = {
-                        distance = 0f
-                        revealed = false
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        distance += dragAmount
-                        val swipedInward = if (fromTop) distance >= thresholdPx else distance <= -thresholdPx
-                        if (!revealed && swipedInward) {
-                            revealed = true
-                            currentOnReveal()
-                        }
-                        change.consume()
-                    },
-                )
-            },
-    )
-}
-
 private fun enqueueMotionEvent(
     queue: Channel<MotionEvent>,
     scope: kotlinx.coroutines.CoroutineScope,
@@ -1093,32 +1062,14 @@ private fun scaleEvent(
     viewWidth: Int,
     viewHeight: Int,
 ): MotionEvent {
-    val scaleX = displayWidth.toFloat() / viewWidth
-    val scaleY = displayHeight.toFloat() / viewHeight
-    val properties = Array(event.pointerCount) { index ->
-        MotionEvent.PointerProperties().also { event.getPointerProperties(index, it) }
+    return MotionEvent.obtain(event).apply {
+        transform(
+            Matrix().apply {
+                setScale(
+                    displayWidth.toFloat() / viewWidth,
+                    displayHeight.toFloat() / viewHeight,
+                )
+            },
+        )
     }
-    val coordinates = Array(event.pointerCount) { index ->
-        MotionEvent.PointerCoords().also {
-            event.getPointerCoords(index, it)
-            it.x *= scaleX
-            it.y *= scaleY
-        }
-    }
-    return MotionEvent.obtain(
-        event.downTime,
-        event.eventTime,
-        event.action,
-        event.pointerCount,
-        properties,
-        coordinates,
-        event.metaState,
-        event.buttonState,
-        event.xPrecision * scaleX,
-        event.yPrecision * scaleY,
-        event.deviceId,
-        event.edgeFlags,
-        event.source,
-        event.flags,
-    )
 }

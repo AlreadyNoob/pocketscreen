@@ -32,6 +32,7 @@ internal fun ViewerToolbar(
     onKey: (Int) -> Unit,
     onRotate: () -> Unit,
     onToggleFullScreen: () -> Unit,
+    onReturnHome: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onApps: () -> Unit,
     onScreenshot: () -> Unit,
@@ -61,6 +62,7 @@ internal fun ViewerToolbar(
             if (fullScreen) "Exit full screen" else "Full screen",
             onToggleFullScreen,
         )
+        AfkIconButton(R.drawable.ic_home_dashboard, "PocketScreen home", onReturnHome)
         AfkMenuBox(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
