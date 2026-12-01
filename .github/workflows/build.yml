@@ -85,3 +85,25 @@ jobs:
             --target "${{ github.sha }}" \
             --title "PocketScreen ${{ steps.apk.outputs.version }}" \
             --notes-file notes.md
+
+  sync-apk-to-machine:
+    name: Sync APK to local machine
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, pocketscreen-apk-sync]
+    permissions:
+      actions: read
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketscreen-apk
+          path: ${{ runner.temp }}/pocketscreen-apk
+
+      - name: Save latest APK locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(find "$RUNNER_TEMP/pocketscreen-apk" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          install -m 0644 "$apk" /home/enlist/vs/downloaded-apks/PocketScreen-latest.apk
