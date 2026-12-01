@@ -379,7 +379,7 @@ internal fun SessionPanel(
                                 },
                                 menuContent = {
                                     DropdownMenuItem(
-                                        text = { Text("Dim screen") },
+                                        text = { Text("Dim") },
                                         onClick = {
                                             appActionsPackage = null
                                             onDimScreen()

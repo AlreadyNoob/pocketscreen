@@ -432,9 +432,9 @@ private fun ViewerContent(
         }
     }
 
-    LaunchedEffect(fullScreen) {
+    LaunchedEffect(fullScreen, activity.screenDimmed) {
         val controller = activity.window.insetsController ?: return@LaunchedEffect
-        if (fullScreen) {
+        if (fullScreen || activity.screenDimmed) {
             controller.systemBarsBehavior =
                 android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(android.view.WindowInsets.Type.systemBars())
@@ -489,7 +489,6 @@ private fun ViewerContent(
                     onHideControls = { controlsVisible = false },
                     translucent = true,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    screenDimmed = activity.screenDimmed,
                     onToggleScreenDimmed = { activity.toggleScreenDimmed() },
                 )
                 if (controlsVisible && inputBarVisible) Row(
@@ -565,7 +564,6 @@ private fun ViewerContent(
                 onScreenshot = { saveScreenshot() },
                 onRestart = { restartApp() },
                 onStop = { requestStopSession() },
-                screenDimmed = activity.screenDimmed,
                 onToggleScreenDimmed = { activity.toggleScreenDimmed() },
             )
 
@@ -595,7 +593,7 @@ private fun ViewerContent(
                                             },
                                             menuContent = {
                                                 DropdownMenuItem(
-                                                    text = { Text("Dim screen") },
+                                                    text = { Text("Dim") },
                                                     onClick = {
                                                         expandedTaskMenuId = null
                                                         showRunningApps = false

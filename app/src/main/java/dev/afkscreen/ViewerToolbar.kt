@@ -38,7 +38,6 @@ internal fun ViewerToolbar(
     onScreenshot: () -> Unit,
     onRestart: () -> Unit,
     onStop: () -> Unit,
-    screenDimmed: Boolean = false,
     onToggleScreenDimmed: () -> Unit = {},
     modifier: Modifier = Modifier,
     onHideControls: (() -> Unit)? = null,
@@ -65,7 +64,7 @@ internal fun ViewerToolbar(
         )
         AfkIconButton(
             R.drawable.ic_screen_dim,
-            if (screenDimmed) "Screen dimmed; Volume Down restores it" else "Dim screen",
+            "Dim",
             onToggleScreenDimmed,
         )
         AfkIconButton(R.drawable.ic_home_dashboard, "PocketScreen home", onReturnHome)
@@ -89,15 +88,7 @@ internal fun ViewerToolbar(
                     },
                 )
                 DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (screenDimmed) {
-                                "Screen dimmed · Volume Down restores"
-                            } else {
-                                "Dim screen · Volume Down to restore"
-                            },
-                        )
-                    },
+                    text = { Text("Dim") },
                     onClick = {
                         menuOpen = false
                         onToggleScreenDimmed()
