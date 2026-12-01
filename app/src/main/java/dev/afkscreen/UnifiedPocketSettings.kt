@@ -25,4 +25,13 @@ object UnifiedPocketSettings {
 
     fun refreshRate(context: Context): Int =
         settings(context).getInt("pocket_refresh_hz", 0).coerceIn(0, 144)
+
+    fun reduceResolutionInSaver(context: Context): Boolean =
+        settings(context).getBoolean("reduce_resolution_in_saver", true)
+
+    fun saverResolutionScale(context: Context): Int =
+        settings(context).getInt("saver_resolution_scale_percent", 0).coerceIn(0, 75)
+
+    fun saverResizeIncompatiblePackages(context: Context): Set<String> =
+        settings(context).getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
 }

@@ -89,7 +89,6 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
             )
             val resolved = results.distinctBy { it.activityInfo?.packageName }
             val loaded = mutableListOf<LauncherApp>()
-            val visibleByPackage = mutableApps.value.associateByTo(linkedMapOf()) { it.packageName }
             resolved.chunked(LABEL_BATCH_SIZE).forEach { batch ->
                 val mapped = batch.mapNotNull { info ->
                     val activityInfo = info.activityInfo ?: return@mapNotNull null
@@ -106,8 +105,6 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
                     }.getOrNull()
                 }
                 loaded += mapped
-                mapped.forEach { app -> visibleByPackage[app.packageName] = app }
-                mutableApps.value = visibleByPackage.values.sortedBy { it.label.lowercase() }
                 yield()
             }
             mutableApps.value = loaded.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }

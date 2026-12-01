@@ -76,6 +76,7 @@ internal fun SessionPanel(
     onRestartApp: (HostedApp) -> Unit,
     onToggleMute: (HostedApp) -> Unit,
     onOpenHistory: () -> Unit,
+    onShowResources: () -> Unit,
 ) {
     var sessionActionsExpanded by remember(session.displayId) { mutableStateOf(false) }
     var appActionsPackage by remember(session.displayId) { mutableStateOf<String?>(null) }
@@ -285,6 +286,13 @@ internal fun SessionPanel(
                                             onClick = {
                                                 sessionActionsExpanded = false
                                                 onOpenHistory()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Resource usage") },
+                                            onClick = {
+                                                sessionActionsExpanded = false
+                                                onShowResources()
                                             },
                                         )
                                         HorizontalDivider()

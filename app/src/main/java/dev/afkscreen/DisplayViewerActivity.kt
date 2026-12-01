@@ -12,6 +12,10 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.text.InputType
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -397,6 +401,8 @@ private fun ViewerContent(
                     motionEventQueue = motionEventQueue,
                     scope = scope,
                     edgeToEdge = true,
+                    onKeyboardText = { sendText(it) },
+                    onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
                     onOutsideDoubleTap = { fullScreen = false },
@@ -745,6 +751,8 @@ private fun ViewerContent(
                     height = height,
                     motionEventQueue = motionEventQueue,
                     scope = scope,
+                    onKeyboardText = { sendText(it) },
+                    onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
                 )
@@ -882,12 +890,16 @@ private fun DisplayPreview(
     motionEventQueue: Channel<MotionEvent>,
     scope: kotlinx.coroutines.CoroutineScope,
     edgeToEdge: Boolean = false,
+    onKeyboardText: (String) -> Unit,
+    onKeyboardKey: (Int) -> Unit,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
     onOutsideDoubleTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
     val currentHeight by rememberUpdatedState(height)
+    val currentOnKeyboardText by rememberUpdatedState(onKeyboardText)
+    val currentOnKeyboardKey by rememberUpdatedState(onKeyboardKey)
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val ratio = width.toFloat() / height.toFloat()
         val viewWidth = if (maxWidth / ratio <= maxHeight) maxWidth else maxHeight * ratio
@@ -907,7 +919,12 @@ private fun DisplayPreview(
                     )
             },
             factory = { context ->
-                SurfaceView(context).apply {
+                DisplayInputSurfaceView(
+                    context = context,
+                    editorAllowed = !UnifiedPocketSettings.suppressKeyboard(activity.applicationContext),
+                    onText = { currentOnKeyboardText(it) },
+                    onKey = { currentOnKeyboardKey(it) },
+                ).apply {
                     holder.setFixedSize(width, height)
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -993,6 +1010,7 @@ private fun DisplayPreview(
                         enqueueMotionEvent(motionEventQueue, scope, scaled, onStatus)
                         true
                     }
+                    requestFocus()
                 }
             },
             update = { surfaceView ->
@@ -1035,6 +1053,84 @@ private fun DisplayPreview(
                         .height(topGutter)
                         .then(outsideTapModifier),
                 )
+            }
+        }
+    }
+}
+
+private class DisplayInputSurfaceView(
+    context: Context,
+    private val editorAllowed: Boolean,
+    private val onText: (String) -> Unit,
+    private val onKey: (Int) -> Unit,
+) : SurfaceView(context) {
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = editorAllowed
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            EditorInfo.IME_ACTION_NONE
+        return object : BaseInputConnection(this, false) {
+            private var composing = ""
+
+            private fun tap(keyCode: Int) = onKey(keyCode)
+
+            private fun updateComposing(text: String) {
+                val commonPrefix = (0 until minOf(composing.length, text.length))
+                    .takeWhile { composing[it] == text[it] }
+                    .count()
+                repeat(composing.length - commonPrefix) { tap(KeyEvent.KEYCODE_DEL) }
+                if (text.length > commonPrefix) onText(text.substring(commonPrefix))
+                composing = text
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                updateComposing(text?.toString().orEmpty())
+                return true
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                updateComposing(text?.toString().orEmpty())
+                composing = ""
+                return true
+            }
+
+            override fun finishComposingText(): Boolean {
+                composing = ""
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                composing = ""
+                repeat(beforeLength) { tap(KeyEvent.KEYCODE_DEL) }
+                repeat(afterLength) { tap(KeyEvent.KEYCODE_FORWARD_DEL) }
+                return true
+            }
+
+            override fun deleteSurroundingTextInCodePoints(
+                beforeLength: Int,
+                afterLength: Int,
+            ): Boolean = deleteSurroundingText(beforeLength, afterLength)
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> onKey(event.keyCode)
+                    KeyEvent.ACTION_MULTIPLE -> event.characters?.let(onText)
+                }
+                return true
+            }
+
+            override fun performEditorAction(editorAction: Int): Boolean {
+                tap(KeyEvent.KEYCODE_ENTER)
+                return true
             }
         }
     }

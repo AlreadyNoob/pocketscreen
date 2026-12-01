@@ -86,6 +86,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
 import dev.afkscreen.AfkAssistChip as AssistChip
 import dev.afkscreen.AfkButton as Button
 import dev.afkscreen.AfkButton as OutlinedButton
@@ -324,6 +325,9 @@ private fun Dashboard(activity: MainActivity) {
     var eventLog by remember { mutableStateOf(ServiceEventLog.read(activity)) }
     var backendLog by remember { mutableStateOf("") }
     var crashLog by remember { mutableStateOf(ServiceEventLog.readCrash(activity)) }
+    var resourceUsageDisplayId by remember { mutableStateOf<Int?>(null) }
+    var resourceUsageJson by remember { mutableStateOf("") }
+    var resourceUsageLoading by remember { mutableStateOf(false) }
     var logFilter by remember { mutableStateOf(0) }
     var logCategory by remember { mutableStateOf("all") }
     var logSearch by remember { mutableStateOf("") }
@@ -471,7 +475,14 @@ private fun Dashboard(activity: MainActivity) {
     var profileAutoStopHoursDraft by remember { mutableStateOf(0) }
 
     val versionText = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-    val listState = rememberLazyListState()
+    val homeListState = rememberLazyListState()
+    val appsListState = rememberLazyListState()
+    val logsListState = rememberLazyListState()
+    val listState = when (selectedTab) {
+        1 -> appsListState
+        2 -> logsListState
+        else -> homeListState
+    }
     val jumpToLatestVisible by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -479,15 +490,17 @@ private fun Dashboard(activity: MainActivity) {
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) < layout.totalItemsCount - 1
         }
     }
-    val filteredApps = remember(apps, debouncedSearch, showSystemApps) {
-        apps.asSequence()
-            .filter { showSystemApps || !it.isSystem }
-            .filter {
-                debouncedSearch.isBlank() ||
-                    it.label.contains(debouncedSearch, ignoreCase = true) ||
-                    it.packageName.contains(debouncedSearch, ignoreCase = true)
-            }
-            .toList()
+    val filteredApps by produceState(emptyList<LauncherApp>(), apps, debouncedSearch, showSystemApps) {
+        value = withContext(Dispatchers.Default) {
+            apps.asSequence()
+                .filter { showSystemApps || !it.isSystem }
+                .filter {
+                    debouncedSearch.isBlank() ||
+                        it.label.contains(debouncedSearch, ignoreCase = true) ||
+                        it.packageName.contains(debouncedSearch, ignoreCase = true)
+                }
+                .toList()
+        }
     }
     val recentApps = remember(filteredApps, recentPackages) {
         recentPackages.mapNotNull { packageName ->
@@ -498,27 +511,33 @@ private fun Dashboard(activity: MainActivity) {
     val otherApps = remember(filteredApps, recentPackageSet) {
         filteredApps.filterNot { it.packageName in recentPackageSet }
     }
-    val allLogEntries = remember(eventLog, backendLog, crashLog) {
-        parseLogTimeline(eventLog, backendLog, crashLog)
-    }
-    val visibleLogEntries = remember(allLogEntries, logCategory, logFilter, logSearch) {
-        allLogEntries
-            .filter { entry ->
-                when (logCategory) {
-                    "backend" -> entry.source == "Backend"
-                    "errors" -> entry.level != LogLevel.INFO
-                    else -> true
+    val visibleLogGroups by produceState(
+        emptyList<LogGroup>(),
+        eventLog,
+        backendLog,
+        crashLog,
+        logCategory,
+        logFilter,
+        logSearch,
+    ) {
+        val entries = withContext(Dispatchers.Default) {
+            parseLogTimeline(eventLog, backendLog, crashLog)
+                .filter { entry ->
+                    when (logCategory) {
+                        "backend" -> entry.source == "Backend"
+                        "errors" -> entry.level != LogLevel.INFO
+                        else -> true
+                    }
                 }
-            }
-            .filter { entry ->
-                logFilter == 0 || entry.source != "Session" ||
-                    entry.message.contains("display $logFilter", ignoreCase = true) ||
-                    entry.message.contains("displayId=$logFilter", ignoreCase = true)
-            }
-            .filter { logSearch.isBlank() || it.message.contains(logSearch, ignoreCase = true) }
+                .filter {
+                    logFilter == 0 || it.source != "Session" ||
+                        it.message.contains("display $logFilter", ignoreCase = true) ||
+                        it.message.contains("displayId=$logFilter", ignoreCase = true)
+                }
+                .filter { logSearch.isBlank() || it.message.contains(logSearch, ignoreCase = true) }
+        }
+        value = withContext(Dispatchers.Default) { groupConsecutiveLogEntries(entries) }
     }
-
-    val visibleLogGroups = remember(visibleLogEntries) { groupConsecutiveLogEntries(visibleLogEntries) }
 
     LaunchedEffect(searchText) {
         delay(250)
@@ -723,8 +742,10 @@ private fun Dashboard(activity: MainActivity) {
                     }
                     }
                 }
-                eventLog = ServiceEventLog.read(activity)
-                crashLog = ServiceEventLog.readCrash(activity)
+                if (selectedTab == 2) {
+                    eventLog = ServiceEventLog.read(activity)
+                    crashLog = ServiceEventLog.readCrash(activity)
+                }
                 inputBlocked = settings.getBoolean("input_injection_blocked", false)
                 currentTime = System.currentTimeMillis()
                 delay(
@@ -762,6 +783,27 @@ private fun Dashboard(activity: MainActivity) {
                     performanceMetrics = latest
                     delay(5_000)
                 }
+            }
+        }
+    }
+
+    LaunchedEffect(resourceUsageDisplayId, shizukuState) {
+        val displayId = resourceUsageDisplayId ?: return@LaunchedEffect
+        if (shizukuState != ShizukuBridge.State.Ready) {
+            resourceUsageJson = ""
+            return@LaunchedEffect
+        }
+        activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (resourceUsageDisplayId == displayId) {
+                resourceUsageLoading = true
+                ShizukuBridge.getResourceUsage(displayId)
+                    .onSuccess { resourceUsageJson = it }
+                    .onFailure {
+                        resourceUsageJson = ""
+                        errorMessage = "Could not read resources for display $displayId: ${it.message}"
+                    }
+                resourceUsageLoading = false
+                delay(10_000)
             }
         }
     }
@@ -812,6 +854,41 @@ private fun Dashboard(activity: MainActivity) {
                 )
                 .putExtra(DisplayKeepAliveService.EXTRA_SAVER_ENABLED, session.saverEnabled),
         )
+    }
+
+    suspend fun syncDisplayResolution(
+        session: ActiveDisplay,
+        saverEnabled: Boolean,
+    ): ActiveDisplay? {
+        val size = ShizukuBridge.getDisplaySize(session.displayId).getOrElse {
+            errorMessage = "Could not verify display ${session.displayId} resolution: ${it.message}"
+            return null
+        }
+        if (size.size < 3) {
+            errorMessage = "Android did not report the resolution for display ${session.displayId}."
+            return null
+        }
+        val normal = DisplayResolution(
+            session.originalWidth ?: session.width,
+            session.originalHeight ?: session.height,
+            session.originalDensity ?: session.density,
+        )
+        val changed = saverEnabled &&
+            (size[0] != normal.width || size[1] != normal.height || size[2] != normal.densityDpi)
+        val updated = session.copy(
+            width = size[0],
+            height = size[1],
+            density = size[2],
+            originalWidth = normal.width.takeIf { changed },
+            originalHeight = normal.height.takeIf { changed },
+            originalDensity = normal.densityDpi.takeIf { changed },
+        )
+        val index = sessions.indexOfFirst { it.displayId == session.displayId }
+        if (index >= 0) {
+            sessions[index] = updated
+            persistSession(session.displayId)
+        }
+        return updated
     }
 
     fun saveSessionAsProfile(session: ActiveDisplay) {
@@ -1210,79 +1287,50 @@ private fun Dashboard(activity: MainActivity) {
                         errorMessage = "Could not disable Saver: ${it.message}"
                         return@launch
                     }
+                if (!restoreResolution(current)) return@launch
                 current = current.copy(saverEnabled = false, outputIntervalMs = interval)
+                current = syncDisplayResolution(current, saverEnabled = false) ?: return@launch
                 sessions[currentIndex] = current
                 persistSession(displayId)
-                restoreResolution(current)
                 ServiceEventLog.append(activity, "Saver disabled for display $displayId.")
                 return@launch
             }
 
-            val skippedPackages = settings.getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
-            val alreadyScaled = current.originalWidth != null
             val packageName = current.app.packageName
-            if (reduceResolutionInSaver && !alreadyScaled &&
-                SaverDomain.shouldAttemptResize(skippedPackages, packageName)
-            ) {
-                val liveMetrics = ShizukuBridge.getPerformanceMetrics(displayId).getOrNull()
-                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
-                if (liveMetrics?.optBoolean("viewerAttached", false) == true) {
-                    ServiceEventLog.append(activity, "Skipped Saver resize for display $displayId while its viewer is open.")
-                } else {
-                    val reduced = SaverDomain.scaledResolution(
-                        current.width,
-                        current.height,
-                        current.density,
-                        saverResolutionScale,
-                    )
-                    if (reduced.width != current.width || reduced.height != current.height ||
-                        reduced.densityDpi != current.density
-                    ) {
-                        val resizeResult = ShizukuBridge.resizeDisplay(
-                            displayId,
-                            reduced.width,
-                            reduced.height,
-                            reduced.densityDpi,
-                        )
-                        resizeResult.onFailure {
-                            errorMessage = "Could not reduce display resolution for Saver: ${it.message}"
-                        }
-                        if (resizeResult.isFailure) return@launch
-                        current = current.copy(
-                            width = reduced.width,
-                            height = reduced.height,
-                            density = reduced.densityDpi,
-                            originalWidth = current.width,
-                            originalHeight = current.height,
-                            originalDensity = current.density,
-                        )
-                        val resizedIndex = sessions.indexOfFirst { it.displayId == displayId }
-                        if (resizedIndex >= 0) sessions[resizedIndex] = current
-                        persistSession(displayId)
-                        ServiceEventLog.append(
-                            activity,
-                            "Saver reduced display $displayId to ${reduced.width}x${reduced.height} @ ${reduced.densityDpi} dpi.",
-                        )
-                    }
-                }
-            } else if (reduceResolutionInSaver && packageName in skippedPackages) {
-                ServiceEventLog.append(activity, "Skipped Saver resize for $packageName; previously marked incompatible.")
-            }
-
+            val normalResolution = DisplayResolution(
+                current.originalWidth ?: current.width,
+                current.originalHeight ?: current.height,
+                current.originalDensity ?: current.density,
+            )
             ShizukuBridge.setSaverOutputPacing(displayId, true, interval)
                 .onFailure {
                     errorMessage = "Could not enable Saver: ${it.message}"
+                    ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
                     restoreResolution(current)
                     return@launch
                 }
-            val enabledSession = current.copy(saverEnabled = true, outputIntervalMs = interval)
+            current = syncDisplayResolution(current, saverEnabled = true) ?: run {
+                ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
+                restoreResolution(current)
+                return@launch
+            }
+            val changedResolution = current.originalWidth != null
+            val enabledSession = current.copy(
+                saverEnabled = true,
+                outputIntervalMs = interval,
+            )
             val enabledIndex = sessions.indexOfFirst { it.displayId == displayId }
             if (enabledIndex >= 0) sessions[enabledIndex] = enabledSession
             persistSession(displayId)
-            ServiceEventLog.append(
-                activity,
-                "Saver enabled for display $displayId; output interval=${interval}ms.",
-            )
+            ServiceEventLog.append(activity, buildString {
+                append("Saver enabled for display $displayId at ")
+                append("${current.width}x${current.height} @ ${current.density} dpi; output interval=${interval}ms.")
+                if (changedResolution) append(" Normal size ${normalResolution.width}x${normalResolution.height} restored when Saver ends.")
+                else if (reduceResolutionInSaver && packageName in
+                    settings.getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
+                ) append(" Resolution reduction was skipped because this app is marked incompatible.")
+                else if (reduceResolutionInSaver) append(" Display is already at the smallest supported resolution.")
+            })
 
             suspend fun verifySaverAndRevertIfNeeded(reason: String): Boolean {
                 if (synchronized(saverOperationVersions) {
@@ -1391,6 +1439,23 @@ private fun Dashboard(activity: MainActivity) {
         }
     }
 
+    fun applySaverResolutionPreference() {
+        sessions.filter { it.saverEnabled }.forEach { session ->
+            scope.launch {
+                ShizukuBridge.setSaverOutputPacing(
+                    session.displayId,
+                    true,
+                    session.outputIntervalMs,
+                ).onFailure {
+                    errorMessage = "Could not apply Saver resolution to display ${session.displayId}: ${it.message}"
+                    return@launch
+                }
+                val latest = sessions.firstOrNull { it.displayId == session.displayId } ?: return@launch
+                syncDisplayResolution(latest, saverEnabled = true)
+            }
+        }
+    }
+
     fun setSaverOutputInterval(intervalMs: Int) {
         val normalized = SaverDomain.normalizedInterval(intervalMs)
         saverOutputIntervalMs = normalized
@@ -1399,11 +1464,11 @@ private fun Dashboard(activity: MainActivity) {
             scope.launch {
                 ShizukuBridge.setSaverOutputPacing(session.displayId, true, normalized)
                     .onSuccess {
-                        val index = sessions.indexOfFirst { it.displayId == session.displayId }
-                        if (index >= 0) {
-                            sessions[index] = sessions[index].copy(outputIntervalMs = normalized)
-                            persistSession(session.displayId)
-                        }
+                        val latest = sessions.firstOrNull { it.displayId == session.displayId } ?: return@onSuccess
+                        syncDisplayResolution(
+                            latest.copy(outputIntervalMs = normalized),
+                            saverEnabled = true,
+                        )
                     }
                     .onFailure {
                         errorMessage = "Could not update Saver interval for display ${session.displayId}: ${it.message}"
@@ -1436,7 +1501,11 @@ private fun Dashboard(activity: MainActivity) {
                     session.displayId,
                     true,
                     session.outputIntervalMs,
-                ).onFailure {
+                ).onSuccess {
+                    sessions.firstOrNull { it.displayId == session.displayId }?.let {
+                        syncDisplayResolution(it, saverEnabled = true)
+                    }
+                }.onFailure {
                     ServiceEventLog.append(
                         activity,
                         "Could not restore Saver after viewer closed for display ${session.displayId}: ${it.message}",
@@ -1535,7 +1604,7 @@ private fun Dashboard(activity: MainActivity) {
                         hoveredElevation = AfkElevation.flat,
                     ),
                 )
-                selectedTab == 2 && visibleLogEntries.isNotEmpty() && jumpToLatestVisible ->
+                selectedTab == 2 && visibleLogGroups.isNotEmpty() && jumpToLatestVisible ->
                     Row(
                         Modifier.height(AfkSizes.latestPillHeight)
                             .clip(RoundedCornerShape(AfkRadii.small))
@@ -1985,6 +2054,10 @@ private fun Dashboard(activity: MainActivity) {
                                         .putExtra(AfkHistoryActivity.EXTRA_DISPLAY_ID, session.displayId),
                                 )
                             },
+                            onShowResources = {
+                                resourceUsageJson = ""
+                                resourceUsageDisplayId = session.displayId
+                            },
                             onScreenshot = {
                                 scope.launch {
                                     ShizukuBridge.captureScreenshot(session.displayId)
@@ -2163,18 +2236,19 @@ private fun Dashboard(activity: MainActivity) {
                 }
 
                 if (selectedTab == 2) {
-                    if (visibleLogEntries.isEmpty()) {
+                    if (visibleLogGroups.isEmpty()) {
                         item {
                             AfkEmptyState(
                                 modifier = Modifier.padding(horizontal = AfkSpacing.x3),
                                 title = when {
                                     logSearch.isNotBlank() -> "Nothing matches that search"
-                                    allLogEntries.isEmpty() -> "No events yet"
+                                    eventLog.isBlank() && backendLog.isBlank() && crashLog.isBlank() -> "No events yet"
                                     else -> "No events match these filters"
                                 },
                                 message = when {
                                     logSearch.isNotBlank() -> "Try a different search."
-                                    allLogEntries.isEmpty() -> "Events and diagnostics will appear here."
+                                    eventLog.isBlank() && backendLog.isBlank() && crashLog.isBlank() ->
+                                        "Events and diagnostics will appear here."
                                     else -> "Change the selected filters to see other events."
                                 },
                             )
@@ -3107,6 +3181,7 @@ private fun Dashboard(activity: MainActivity) {
                                     onCheckedChange = {
                                         reduceResolutionInSaver = it
                                         settings.edit().putBoolean("reduce_resolution_in_saver", it).apply()
+                                        applySaverResolutionPreference()
                                     },
                                 )
                                 SettingOptionRow(
@@ -3126,6 +3201,7 @@ private fun Dashboard(activity: MainActivity) {
                                         settings.edit()
                                             .putInt("saver_resolution_scale_percent", saverResolutionScale)
                                             .apply()
+                                        applySaverResolutionPreference()
                                     },
                                 )
                                 SettingToggleRow(
@@ -3627,6 +3703,93 @@ private fun Dashboard(activity: MainActivity) {
             },
             dismissButton = {
                 Button(onClick = { showBatteryGuide = false }, variant = AfkButtonVariant.TEXT) { Text("Close") }
+            },
+        )
+    }
+
+    if (resourceUsageDisplayId != null) {
+        val usage = remember(resourceUsageJson) {
+            runCatching { JSONObject(resourceUsageJson) }.getOrNull()
+        }
+        val usageApps = usage?.optJSONArray("apps")
+        val displayBufferBytes = usage?.optLong("displayBufferBytes", -1L) ?: -1L
+        AfkAlertDialog(
+            onDismissRequest = { resourceUsageDisplayId = null },
+            title = { Text("Session resources") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(AfkSpacing.x2),
+                ) {
+                    if (usage == null) {
+                        Text(if (resourceUsageLoading) "Reading resource usage…" else "No resource data available.")
+                    } else {
+                        val cpu = if (usage.isNull("sessionCpuPercent")) {
+                            "Unavailable"
+                        } else {
+                            "%.1f%%".format(usage.optDouble("sessionCpuPercent"))
+                        }
+                        val pss = if (usage.isNull("sessionMemoryPssMb")) {
+                            "Unavailable"
+                        } else {
+                            "${usage.optInt("sessionMemoryPssMb")} MiB"
+                        }
+                        val availableRam = usage.optLong("deviceAvailableRamMb", -1L)
+                        val totalRam = usage.optLong("deviceTotalRamMb", -1L)
+                        Text("Display ${usage.optInt("displayId")} · ${usage.optInt("width")}×${usage.optInt("height")} " +
+                            "at ${usage.optInt("densityDpi")} dpi")
+                        Text("Hosted apps CPU: $cpu · combined PSS: $pss")
+                        Text(
+                            "Estimated display buffers: " +
+                                if (displayBufferBytes >= 0L) {
+                                    "%.1f MiB".format(displayBufferBytes / (1024.0 * 1024.0))
+                                } else {
+                                    "Unavailable"
+                                },
+                        )
+                        Text(
+                            "Device RAM available: " +
+                                if (availableRam >= 0L && totalRam >= 0L) "$availableRam / $totalRam MiB" else "Unavailable",
+                        )
+                        Text(
+                            "Display output: %.1f fps · %.1f consumer wake-ups/s".format(
+                                usage.optDouble("framesPerSecond5s"),
+                                usage.optDouble("consumerWakeupsPerSecond5s"),
+                            ),
+                        )
+                        Text("Per-app usage", style = MaterialTheme.typography.titleSmall)
+                        if (usageApps == null || usageApps.length() == 0) {
+                            Text("No hosted app processes were found.")
+                        } else {
+                            repeat(usageApps.length()) { index ->
+                                val app = usageApps.optJSONObject(index) ?: return@repeat
+                                val appCpu = if (app.isNull("cpuPercent")) {
+                                    "CPU unavailable"
+                                } else {
+                                    "%.1f%% CPU".format(app.optDouble("cpuPercent"))
+                                }
+                                val appMemory = if (app.isNull("memoryPssMb")) {
+                                    "memory unavailable"
+                                } else {
+                                    "${app.optInt("memoryPssMb")} MiB PSS"
+                                }
+                                Text("${app.optString("packageName")} · $appCpu · $appMemory")
+                            }
+                        }
+                        Text(
+                            "CPU and PSS are on-demand system snapshots; display-buffer memory is estimated. " +
+                                "Device RAM is system-wide, not exclusive to this session.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (resourceUsageLoading) {
+                            Text("Refreshing…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { resourceUsageDisplayId = null }) { Text("Close") }
             },
         )
     }

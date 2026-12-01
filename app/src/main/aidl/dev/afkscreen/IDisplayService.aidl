@@ -42,4 +42,5 @@ interface IDisplayService {
     long getFrameChangeTimestamp(int displayId) = 34;
     String executeShellCommand(String command) = 35;
     void setViewerKeyboardEnabled(int displayId, boolean enabled) = 36;
+    String getResourceUsage(int displayId) = 37;
 }

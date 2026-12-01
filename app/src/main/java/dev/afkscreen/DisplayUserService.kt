@@ -40,8 +40,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         var reader: ImageReader,
         var width: Int,
         var height: Int,
-        val densityDpi: Int,
+        var densityDpi: Int,
         val targetPackage: String?,
+        var saverOriginalResolution: DisplayResolution? = null,
         var viewerSurface: Surface? = null,
         @Volatile var screenshotWaiter: CompletableFuture<ByteArray>? = null,
         @Volatile var previewEnabled: Boolean = false,
@@ -156,14 +157,38 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         synchronized(this) {
             val session = sessions[displayId]
                 ?: throw IllegalStateException("Cannot configure Saver: display $displayId is not active.")
-            session.saverEnabled = enabled
-            if (enabled) session.outputIntervalMs = intervalMs
             if (enabled) {
+                val original = session.saverOriginalResolution
+                    ?: DisplayResolution(session.width, session.height, session.densityDpi)
+                val incompatiblePackages = UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
+                val target = if (
+                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
+                    session.viewerSurface?.isValid != true &&
+                    session.targetPackage?.let { it !in incompatiblePackages } != false
+                ) {
+                    SaverDomain.scaledResolution(
+                        original.width,
+                        original.height,
+                        original.densityDpi,
+                        UnifiedPocketSettings.saverResolutionScale(context),
+                    )
+                } else {
+                    original
+                }
+                resizeDisplayLocked(session, target)
+                session.saverOriginalResolution = original
+                session.saverEnabled = true
+                session.outputIntervalMs = intervalMs
                 session.previewEnabled = false
+            } else {
+                session.saverOriginalResolution?.let { resizeDisplayLocked(session, it) }
+                session.saverOriginalResolution = null
+                session.saverEnabled = false
             }
             applyOutputPacingLocked(session)
             recordDiagnostic(
-                "Saver output pacing ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
+                "Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
+                    "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
                     "intervalMs=${session.outputIntervalMs}; viewerAttached=${session.viewerSurface != null}.",
             )
         }
@@ -209,6 +234,80 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             .toString()
         synchronized(this) { recordDiagnostic("Performance metrics; $metrics") }
         return metrics
+    }
+
+    override fun getResourceUsage(displayId: Int): String {
+        val snapshot = synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot read resource usage: display $displayId is not active.")
+            val now = SystemClock.elapsedRealtime()
+            trimMetricWindow(session.acquiredFrameTimes, now)
+            trimMetricWindow(session.consumerWakeTimes, now)
+            PerformanceSnapshot(
+                framesPerSecond = session.acquiredFrameTimes.size / METRICS_WINDOW_SECONDS,
+                wakeupsPerSecond = session.consumerWakeTimes.size / METRICS_WINDOW_SECONDS,
+                bufferBytes = SessionDomain.estimatedDisplayBufferBytes(session.width, session.height),
+                targetPackage = session.targetPackage,
+                saverEnabled = session.saverEnabled,
+                outputIntervalMs = session.outputIntervalMs,
+                previewEnabled = session.previewEnabled,
+                viewerAttached = session.viewerSurface?.isValid == true,
+            )
+        }
+        val displaySize = synchronized(this) {
+            sessions[displayId]?.let { DisplayResolution(it.width, it.height, it.densityDpi) }
+        } ?: throw IllegalStateException("Display $displayId stopped while reading resource usage.")
+        val packages = (queryTasksOnDisplay(displayId).mapNotNull { it.component?.packageName } +
+            listOfNotNull(snapshot.targetPackage)).distinct()
+        val cpuOutput = if (UnifiedPocketSettings.showMemoryAndCpu(context)) {
+            runCatching { runCommand(listOf("dumpsys", "cpuinfo")) }
+                .onFailure { recordDiagnostic("Could not read CPU usage for display $displayId.", it) }
+                .getOrNull()
+        } else {
+            null
+        }
+        val appStats = packages.map { packageName ->
+            val memoryPssMb = if (UnifiedPocketSettings.showMemoryAndCpu(context)) {
+                runCatching { readProcessPss(packageName) }
+                    .onFailure { recordDiagnostic("Could not read memory usage for $packageName.", it) }
+                    .getOrNull()
+            } else {
+                null
+            }
+            val cpuPercent = cpuOutput?.let { readCpuPercent(packageName, it) }
+            JSONObject()
+                .put("packageName", packageName)
+                .put("memoryPssMb", memoryPssMb ?: JSONObject.NULL)
+                .put("cpuPercent", cpuPercent ?: JSONObject.NULL)
+        }
+        val memoryInfo = android.app.ActivityManager.MemoryInfo()
+        context.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memoryInfo)
+        val sessionPssMb = appStats.sumOf {
+            if (it.isNull("memoryPssMb")) 0 else it.optInt("memoryPssMb")
+        }
+        val sessionCpuPercent = appStats.sumOf {
+            if (it.isNull("cpuPercent")) 0.0 else it.optDouble("cpuPercent")
+        }
+        val result = JSONObject()
+            .put("displayId", displayId)
+            .put("width", displaySize.width)
+            .put("height", displaySize.height)
+            .put("densityDpi", displaySize.densityDpi)
+            .put("framesPerSecond5s", snapshot.framesPerSecond)
+            .put("consumerWakeupsPerSecond5s", snapshot.wakeupsPerSecond)
+            .put("displayBufferBytes", snapshot.bufferBytes)
+            .put("sessionMemoryPssMb", if (appStats.isEmpty()) JSONObject.NULL else sessionPssMb)
+            .put("sessionCpuPercent", if (cpuOutput == null) JSONObject.NULL else sessionCpuPercent)
+            .put("deviceTotalRamMb", memoryInfo.totalMem / (1024 * 1024))
+            .put("deviceAvailableRamMb", memoryInfo.availMem / (1024 * 1024))
+            .put("saverEnabled", snapshot.saverEnabled)
+            .put("viewerAttached", snapshot.viewerAttached)
+            .put("apps", org.json.JSONArray(appStats))
+        recordDiagnostic(
+            "Resource usage read; displayId=$displayId; apps=${packages.size}; " +
+                "bufferBytes=${snapshot.bufferBytes}.",
+        )
+        return result.toString()
     }
 
     private data class PerformanceSnapshot(
@@ -530,6 +629,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             try {
                 session.display.setSurface(surface)
                 session.viewerSurface = surface
+                session.saverOriginalResolution?.let { resizeDisplayLocked(session, it) }
                 applyOutputPacingLocked(session)
                 recordDiagnostic("Viewer Surface attached; displayId=$displayId.")
             } catch (error: Exception) {
@@ -544,8 +644,26 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         synchronized(this) {
             val session = sessions[displayId] ?: return
             try {
-                session.display.setSurface(session.reader.surface)
                 session.viewerSurface = null
+                val normalResolution = session.saverOriginalResolution
+                if (session.saverEnabled && normalResolution != null &&
+                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
+                    session.targetPackage?.let {
+                        it !in UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
+                    } != false
+                ) {
+                    resizeDisplayLocked(
+                        session,
+                        SaverDomain.scaledResolution(
+                            normalResolution.width,
+                            normalResolution.height,
+                            normalResolution.densityDpi,
+                            UnifiedPocketSettings.saverResolutionScale(context),
+                        ),
+                    )
+                } else {
+                    session.display.setSurface(session.reader.surface)
+                }
                 applyOutputPacingLocked(session)
                 recordDiagnostic("Viewer Surface detached; persistent ImageReader restored; displayId=$displayId.")
             } catch (error: Exception) {
@@ -622,46 +740,93 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         synchronized(this) {
             val session = sessions[displayId]
                 ?: throw IllegalStateException("Cannot resize: display $displayId is not active.")
-            if (session.width == width && session.height == height && session.densityDpi == densityDpi) {
-                return true
-            }
-            val existingBufferBytes = sessions.values
-                .filterNot { it === session }
-                .sumOf { SessionDomain.estimatedDisplayBufferBytes(it.width, it.height) }
-            check(SessionDomain.canAllocateDisplayBuffers(existingBufferBytes, width, height)) {
-                "Display ${width}x$height exceeds the per-display or total image-buffer budget."
-            }
-            val replacement = ImageReader.newInstance(
-                width,
-                height,
-                PixelFormat.RGBA_8888,
-                SessionDomain.DISPLAY_BUFFER_COUNT,
-            )
-            val previousReader = session.reader
-            try {
-                check(session.screenshotWaiter == null) {
-                    "Cannot resize display $displayId while a screenshot is being captured."
-                }
-                session.display.resize(width, height, densityDpi)
-                val viewerSurface = session.viewerSurface?.takeIf { it.isValid }
-                session.display.setSurface(viewerSurface ?: replacement.surface)
-                if (viewerSurface == null) session.viewerSurface = null
-                session.reader = replacement
-                session.width = width
-                session.height = height
-                session.latestPreviewFrame = null
-                session.lastPreviewFrameAt = 0L
-                applyOutputPacingLocked(session)
-                recordDiagnostic("Display resized; displayId=$displayId; size=${width}x$height; dpi=$densityDpi.")
-                releaseReader(previousReader)
-                return true
-            } catch (error: Exception) {
-                releaseReader(replacement)
-                lastError = "Could not resize display $displayId to ${width}x$height @ $densityDpi dpi: ${error.message}"
-                recordDiagnostic(lastError, error)
-                throw IllegalStateException(lastError, error)
-            }
+            resizeDisplayLocked(session, DisplayResolution(width, height, densityDpi))
+            return true
         }
+    }
+
+    private fun resizeDisplayLocked(session: SessionResources, resolution: DisplayResolution) {
+        val (width, height, densityDpi) = resolution
+        if (session.width == width && session.height == height && session.densityDpi == densityDpi) return
+        val displayId = session.display.display.displayId
+        val existingBufferBytes = sessions.values
+            .filterNot { it === session }
+            .sumOf { SessionDomain.estimatedDisplayBufferBytes(it.width, it.height) }
+        check(SessionDomain.canAllocateDisplayBuffers(existingBufferBytes, width, height)) {
+            "Display ${width}x$height exceeds the per-display or total image-buffer budget."
+        }
+        val replacement = ImageReader.newInstance(
+            width,
+            height,
+            PixelFormat.RGBA_8888,
+            SessionDomain.DISPLAY_BUFFER_COUNT,
+        )
+        val previousReader = session.reader
+        val previousResolution = DisplayResolution(session.width, session.height, session.densityDpi)
+        val viewerSurface = session.viewerSurface?.takeIf { it.isValid }
+        try {
+            check(session.screenshotWaiter == null) {
+                "Cannot resize display $displayId while a screenshot is being captured."
+            }
+            session.display.resize(width, height, densityDpi)
+            session.display.setSurface(viewerSurface ?: replacement.surface)
+            verifyDisplayResolutionLocked(session, resolution)
+            session.viewerSurface = viewerSurface
+            session.reader = replacement
+            session.width = width
+            session.height = height
+            session.densityDpi = densityDpi
+            session.latestPreviewFrame = null
+            session.lastPreviewFrameAt = 0L
+            applyOutputPacingLocked(session)
+            recordDiagnostic("Display resized and verified; displayId=$displayId; size=${width}x$height @ ${densityDpi} dpi.")
+            releaseReader(previousReader)
+        } catch (error: Exception) {
+            session.reader = previousReader
+            session.width = previousResolution.width
+            session.height = previousResolution.height
+            session.densityDpi = previousResolution.densityDpi
+            session.viewerSurface = viewerSurface
+            runCatching {
+                session.display.resize(
+                    previousResolution.width,
+                    previousResolution.height,
+                    previousResolution.densityDpi,
+                )
+                session.display.setSurface(viewerSurface ?: previousReader.surface)
+                verifyDisplayResolutionLocked(session, previousResolution)
+            }.onFailure { rollbackError ->
+                recordDiagnostic("Could not roll back failed display resize for display $displayId.", rollbackError)
+            }
+            releaseReader(replacement)
+            applyOutputPacingLocked(session)
+            lastError = "Could not resize display $displayId to ${width}x$height @ ${densityDpi} dpi: ${error.message}"
+            recordDiagnostic(lastError, error)
+            throw IllegalStateException(lastError, error)
+        }
+    }
+
+    private fun verifyDisplayResolutionLocked(session: SessionResources, expected: DisplayResolution) {
+        val displayId = session.display.display.displayId
+        val deadline = SystemClock.elapsedRealtime() + DISPLAY_RESIZE_VERIFY_TIMEOUT_MS
+        var actualSize = intArrayOf()
+        do {
+            val display = getDisplayManager().getDisplay(displayId)
+            val mode = display?.mode
+            if (mode != null &&
+                mode.physicalWidth == expected.width &&
+                mode.physicalHeight == expected.height
+            ) {
+                return
+            }
+            actualSize = intArrayOf(mode?.physicalWidth ?: 0, mode?.physicalHeight ?: 0)
+            if (SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(DISPLAY_RESIZE_VERIFY_INTERVAL_MS)
+            }
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw IllegalStateException(
+            "Display reports ${actualSize[0]}x${actualSize[1]}, expected ${expected.width}x${expected.height}.",
+        )
     }
 
     override fun getDisplaySize(displayId: Int): IntArray = synchronized(this) {
@@ -872,23 +1037,24 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     private fun readProcessStats(packageName: String): Pair<Int?, Double?> {
-        val pss = try {
-            val output = runCommand(listOf("dumpsys", "meminfo", packageName))
-            Regex("""(?i)\bTOTAL\s+PSS:\s+([\d,]+)""").find(output)
-                ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()?.div(1024)
-        } catch (_: Exception) {
-            null
-        }
-        val cpu = try {
-            val output = runCommand(listOf("dumpsys", "cpuinfo"))
-            Regex("""(?m)^\s*([0-9]+(?:\.[0-9]+)?%)\s+.*?\b${Regex.escape(packageName)}\b""")
-                .find(output)
-                ?.groupValues?.get(1)?.removeSuffix("%")?.toDoubleOrNull()
-        } catch (_: Exception) {
-            null
-        }
+        val pss = runCatching { readProcessPss(packageName) }.getOrNull()
+        val cpu = runCatching { readCpuPercent(packageName, runCommand(listOf("dumpsys", "cpuinfo"))) }.getOrNull()
         return pss to cpu
     }
+
+    private fun readProcessPss(packageName: String): Int? =
+        Regex("""(?i)\bTOTAL\s+PSS:\s+([\d,]+)""")
+            .find(runCommand(listOf("dumpsys", "meminfo", packageName)))
+            ?.groupValues?.get(1)
+            ?.replace(",", "")
+            ?.toIntOrNull()
+            ?.div(1024)
+
+    private fun readCpuPercent(packageName: String, output: String): Double? =
+        Regex(
+            """(?m)^\s*([0-9]+(?:\.[0-9]+)?)%\s+.*?\b${Regex.escape(packageName)}(?:[:\s]|$)""",
+        ).findAll(output)
+            .sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
 
     private fun runCommand(command: List<String>): String {
         recordDiagnostic("Executing command=${command.joinToString(" ")}.")
@@ -907,10 +1073,21 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         outputThread.join(1_000)
         val result = output.toString(Charsets.UTF_8.name()).trim()
         val exitCode = process.exitValue()
-        recordDiagnostic("Command exitCode=$exitCode; output=$result")
+        val isDumpCommand = command.firstOrNull() == "dumpsys"
+        val outputSummary = if (isDumpCommand) {
+            "${result.length} chars omitted"
+        } else {
+            result.take(MAX_COMMAND_DIAGNOSTIC_BYTES) +
+                if (result.length > MAX_COMMAND_DIAGNOSTIC_BYTES) "… [truncated]" else ""
+        }
+        recordDiagnostic(
+            "Command exitCode=$exitCode; output=$outputSummary",
+        )
         if (exitCode != 0 || result.contains("Error:", ignoreCase = true)) {
             throw IllegalStateException(
-                "Command failed (exit=$exitCode): ${command.joinToString(" ")}; output=$result",
+                "Command failed (exit=$exitCode): ${command.joinToString(" ")}; " +
+                    "output=${result.take(MAX_COMMAND_DIAGNOSTIC_BYTES)}" +
+                    if (result.length > MAX_COMMAND_DIAGNOSTIC_BYTES) "… [truncated]" else "",
             )
         }
         return result
@@ -1575,5 +1752,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         private const val MIN_SCREENSHOT_DIMENSION = 320
         private const val DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1
         private const val DISPLAY_IME_POLICY_HIDE = 2
+        private const val DISPLAY_RESIZE_VERIFY_TIMEOUT_MS = 1_000L
+        private const val DISPLAY_RESIZE_VERIFY_INTERVAL_MS = 50L
+        private const val MAX_COMMAND_DIAGNOSTIC_BYTES = 2_000
     }
 }

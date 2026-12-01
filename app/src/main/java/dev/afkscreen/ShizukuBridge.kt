@@ -707,6 +707,19 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun getResourceUsage(displayId: Int): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val service = displayService
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Display service is not connected."),
+                )
+            Result.success(service.getResourceUsage(displayId))
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not read resource usage for display $displayId", error)
+            Result.failure(error)
+        }
+    }
+
     suspend fun setFrameSamplingEnabled(
         displayId: Int,
         enabled: Boolean,
