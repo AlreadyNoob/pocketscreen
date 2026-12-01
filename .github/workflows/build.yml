@@ -93,17 +93,24 @@ jobs:
     runs-on: [self-hosted, Linux, ARM64, pocketscreen-apk-sync]
     permissions:
       actions: read
+      contents: read
     steps:
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: pocketscreen-apk
-          path: ${{ runner.temp }}/pocketscreen-apk
-
       - name: Save latest APK locally
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pocketscreen-apk"
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.apk' \
+            --dir "$RUNNER_TEMP/pocketscreen-apk"
           apk="$(find "$RUNNER_TEMP/pocketscreen-apk" -maxdepth 1 -type f -name '*.apk' -print -quit)"
           test -n "$apk"
-          install -m 0644 "$apk" /home/enlist/vs/downloaded-apks/PocketScreen-latest.apk
+          unzip -tq "$apk"
+          destination=/home/enlist/vs/downloaded-apks/PocketScreen-latest.apk
+          temporary="${destination}.tmp"
+          trap 'rm -f "$temporary"' EXIT
+          install -m 0644 "$apk" "$temporary"
+          unzip -tq "$temporary"
+          mv -f "$temporary" "$destination"
