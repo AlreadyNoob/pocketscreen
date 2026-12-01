@@ -1279,11 +1279,15 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     private fun launchOnDisplay(componentName: String, displayId: Int) {
-        val command = buildList {
-            addAll(listOf("am", "start", "-W", "--display", displayId.toString()))
+        val activityFlags = Intent.FLAG_ACTIVITY_NEW_TASK or (
             if (UnifiedPocketSettings.hideFromRecents(context)) {
-                add("--exclude-from-recents")
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            } else {
+                0
             }
+        )
+        val command = buildList {
+            addAll(listOf("am", "start", "-W", "--display", displayId.toString(), "-f", activityFlags.toString()))
             addAll(listOf("-n", componentName))
         }
         runActivityManagerCommand(command)
