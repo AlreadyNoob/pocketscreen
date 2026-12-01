@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -57,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -386,6 +389,7 @@ private fun ViewerContent(
                     scope = scope,
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
+                    onOutsideDoubleTap = { fullScreen = false },
                 )
                 if (controlsVisible) ViewerToolbar(
                     fullScreen = true,
@@ -869,6 +873,7 @@ private fun DisplayPreview(
     scope: kotlinx.coroutines.CoroutineScope,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
+    onOutsideDoubleTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
     val currentHeight by rememberUpdatedState(height)
@@ -972,6 +977,41 @@ private fun DisplayPreview(
                 }
             },
         )
+        if (onOutsideDoubleTap != null) {
+            val outsideTapModifier = Modifier.pointerInput(onOutsideDoubleTap) {
+                detectTapGestures(onDoubleTap = { onOutsideDoubleTap() })
+            }
+            val sideGutter = (maxWidth - viewWidth) / 2
+            val topGutter = (maxHeight - viewHeight) / 2
+            if (sideGutter > 0.dp) {
+                Box(
+                    Modifier.align(Alignment.CenterStart)
+                        .width(sideGutter)
+                        .fillMaxHeight()
+                        .then(outsideTapModifier),
+                )
+                Box(
+                    Modifier.align(Alignment.CenterEnd)
+                        .width(sideGutter)
+                        .fillMaxHeight()
+                        .then(outsideTapModifier),
+                )
+            }
+            if (topGutter > 0.dp) {
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topGutter)
+                        .then(outsideTapModifier),
+                )
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(topGutter)
+                        .then(outsideTapModifier),
+                )
+            }
+        }
     }
 }
 
