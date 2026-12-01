@@ -173,6 +173,9 @@ class DisplayViewerActivity : ComponentActivity() {
             finish()
             return
         }
+        if (intent.getBooleanExtra(EXTRA_START_DIMMED, false)) {
+            toggleScreenDimmed()
+        }
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
@@ -212,6 +215,7 @@ class DisplayViewerActivity : ComponentActivity() {
         const val EXTRA_WIDTH = "display_width"
         const val EXTRA_HEIGHT = "display_height"
         const val EXTRA_DENSITY = "display_density"
+        const val EXTRA_START_DIMMED = "start_dimmed"
     }
 }
 
@@ -590,6 +594,14 @@ private fun ViewerContent(
                                                 )
                                             },
                                             menuContent = {
+                                                DropdownMenuItem(
+                                                    text = { Text("Dim screen") },
+                                                    onClick = {
+                                                        expandedTaskMenuId = null
+                                                        showRunningApps = false
+                                                        activity.toggleScreenDimmed()
+                                                    },
+                                                )
                                                 DropdownMenuItem(
                                                     text = { Text("Front") },
                                                     onClick = {

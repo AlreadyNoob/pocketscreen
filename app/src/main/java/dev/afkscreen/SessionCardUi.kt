@@ -77,6 +77,7 @@ internal fun SessionPanel(
     onToggleMute: (HostedApp) -> Unit,
     onOpenHistory: () -> Unit,
     onShowResources: () -> Unit,
+    onDimScreen: () -> Unit,
 ) {
     var sessionActionsExpanded by remember(session.displayId) { mutableStateOf(false) }
     var appActionsPackage by remember(session.displayId) { mutableStateOf<String?>(null) }
@@ -377,6 +378,13 @@ internal fun SessionPanel(
                                     )
                                 },
                                 menuContent = {
+                                    DropdownMenuItem(
+                                        text = { Text("Dim screen") },
+                                        onClick = {
+                                            appActionsPackage = null
+                                            onDimScreen()
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Front") },
                                         enabled = app.taskId >= 0,

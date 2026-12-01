@@ -1515,13 +1515,14 @@ private fun Dashboard(activity: MainActivity) {
         }
     }
 
-    fun openViewer(session: ActiveDisplay) {
+    fun openViewer(session: ActiveDisplay, startDimmed: Boolean = false) {
         val intent = Intent(activity, DisplayViewerActivity::class.java)
             .putExtra(DisplayViewerActivity.EXTRA_DISPLAY_ID, session.displayId)
             .putExtra(DisplayViewerActivity.EXTRA_PACKAGE, session.app.packageName)
             .putExtra(DisplayViewerActivity.EXTRA_WIDTH, session.width)
             .putExtra(DisplayViewerActivity.EXTRA_HEIGHT, session.height)
             .putExtra(DisplayViewerActivity.EXTRA_DENSITY, session.density)
+            .putExtra(DisplayViewerActivity.EXTRA_START_DIMMED, startDimmed)
         if (session.saverEnabled && returnToNormalInViewer) {
             scope.launch {
                 ShizukuBridge.setSaverOutputPacing(session.displayId, false, session.outputIntervalMs)
@@ -2058,6 +2059,7 @@ private fun Dashboard(activity: MainActivity) {
                                 resourceUsageJson = ""
                                 resourceUsageDisplayId = session.displayId
                             },
+                            onDimScreen = { openViewer(session, startDimmed = true) },
                             onScreenshot = {
                                 scope.launch {
                                     ShizukuBridge.captureScreenshot(session.displayId)
