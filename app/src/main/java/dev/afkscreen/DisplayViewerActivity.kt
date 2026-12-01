@@ -94,12 +94,14 @@ class DisplayViewerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val appearance = readAppearanceSettings()
         enableAfkEdgeToEdge(appearance)
-        if (UnifiedPocketSettings.suppressKeyboard(applicationContext)) {
-            window.setSoftInputMode(
+        window.setSoftInputMode(
+            if (UnifiedPocketSettings.suppressKeyboard(applicationContext)) {
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
-            )
-        }
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            } else {
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            },
+        )
         if (getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
                 .getBoolean("keep_screen_on", false)
         ) {
@@ -385,7 +387,7 @@ private fun ViewerContent(
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (fullScreen) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().imePadding()) {
                 DisplayPreview(
                     modifier = Modifier.fillMaxSize(),
                     activity = activity,
@@ -863,7 +865,9 @@ private fun ViewerContent(
     DisposableEffect(activity, displayId) {
         onDispose {
             motionEventQueue.close()
-            if (isAttached) scope.launch { ShizukuBridge.detachViewerSurface(displayId) }
+            if (isAttached) scope.launch {
+                ShizukuBridge.detachViewerSurface(displayId)
+            }
         }
     }
 }
@@ -919,7 +923,17 @@ private fun DisplayPreview(
                                 ShizukuBridge.attachViewerSurface(displayId, holder.surface)
                                     .onSuccess {
                                         onAttachedChanged(true)
-                                        onStatus("Viewer connected to display $displayId.")
+                                        val keyboardEnabled =
+                                            !UnifiedPocketSettings.suppressKeyboard(activity.applicationContext)
+                                        val keyboardResult =
+                                            ShizukuBridge.setViewerKeyboardEnabled(displayId, keyboardEnabled)
+                                        onStatus(
+                                            if (keyboardResult.isSuccess) {
+                                                "Viewer connected to display $displayId."
+                                            } else {
+                                                "Automatic keyboard routing couldn't be configured."
+                                            },
+                                        )
                                         val fps = activity.getSharedPreferences(
                                             "afkscreen_settings",
                                             Context.MODE_PRIVATE,
@@ -944,7 +958,7 @@ private fun DisplayPreview(
                             scope.launch {
                                 ShizukuBridge.detachViewerSurface(displayId)
                                     .onFailure {
-                                        onStatus("Display output couldn't be restored.")
+                                        onStatus("Viewer output or keyboard routing couldn't be restored.")
                                     }
                             }
                         }

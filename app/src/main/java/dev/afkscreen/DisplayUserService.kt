@@ -553,6 +553,59 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 recordDiagnostic(lastError, error)
                 throw IllegalStateException(lastError, error)
             }
+            try {
+                applyViewerKeyboardPolicy(displayId, enabled = false)
+                recordDiagnostic("Viewer keyboard requests suppressed after detaching display $displayId.")
+            } catch (error: Exception) {
+                recordDiagnostic(
+                    "Viewer detached, but keyboard requests could not be suppressed for display $displayId.",
+                    error,
+                )
+                throw IllegalStateException(
+                    "Viewer detached, but keyboard requests could not be suppressed for display $displayId.",
+                    error,
+                )
+            }
+        }
+    }
+
+    override fun setViewerKeyboardEnabled(displayId: Int, enabled: Boolean) {
+        synchronized(this) {
+            check(sessions.containsKey(displayId)) {
+                "Cannot configure keyboard routing: display $displayId is not active."
+            }
+            try {
+                applyViewerKeyboardPolicy(displayId, enabled)
+                recordDiagnostic(
+                    "Viewer keyboard ${if (enabled) "requests enabled" else "requests suppressed"} for display $displayId.",
+                )
+            } catch (error: Exception) {
+                recordDiagnostic("Could not configure viewer keyboard routing for display $displayId.", error)
+                throw IllegalStateException("Could not configure keyboard routing for display $displayId.", error)
+            }
+        }
+    }
+
+    private fun applyViewerKeyboardPolicy(displayId: Int, enabled: Boolean) {
+        val policy = if (enabled) DISPLAY_IME_POLICY_FALLBACK_DISPLAY else DISPLAY_IME_POLICY_HIDE
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, "window")
+            ?: throw IllegalStateException("Window manager service is unavailable.")
+        val windowManager = Class.forName("android.view.IWindowManager\$Stub")
+            .getMethod("asInterface", Class.forName("android.os.IBinder"))
+            .invoke(null, binder)
+            ?: throw IllegalStateException("Window manager interface is unavailable.")
+        val policySetter = windowManager.javaClass.methods.firstOrNull {
+            it.name == "setDisplayImePolicy" && it.parameterCount == 2
+        }
+        if (policySetter != null) {
+            policySetter.invoke(windowManager, displayId, policy)
+        } else {
+            val legacySetter = windowManager.javaClass.methods.firstOrNull {
+                it.name == "setShouldShowIme" && it.parameterCount == 2
+            } ?: throw IllegalStateException("Display keyboard policy is unsupported.")
+            legacySetter.invoke(windowManager, displayId, enabled)
         }
     }
 
@@ -1520,5 +1573,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         private const val FRAME_SAMPLE_JPEG_QUALITY = 60
         private const val MAX_SCREENSHOT_BYTES = 850_000
         private const val MIN_SCREENSHOT_DIMENSION = 320
+        private const val DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1
+        private const val DISPLAY_IME_POLICY_HIDE = 2
     }
 }

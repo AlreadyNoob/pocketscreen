@@ -412,6 +412,21 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun setViewerKeyboardEnabled(displayId: Int, enabled: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val service = displayService
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Display service is not connected."),
+                    )
+                service.setViewerKeyboardEnabled(displayId, enabled)
+                Result.success(Unit)
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not configure keyboard routing for display $displayId", error)
+                Result.failure(error)
+            }
+        }
+
     suspend fun injectMotionEvent(displayId: Int, event: MotionEvent): Result<Unit> =
         inputInjectionMutex.withLock {
             withContext(Dispatchers.IO) {
