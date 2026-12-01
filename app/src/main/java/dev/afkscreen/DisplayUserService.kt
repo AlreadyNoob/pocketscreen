@@ -821,13 +821,17 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             val output = runCommand(listOf("dumpsys", "meminfo", packageName))
             Regex("""(?i)\bTOTAL\s+PSS:\s+([\d,]+)""").find(output)
                 ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()?.div(1024)
-        } catch (_: Exception) null
+        } catch (_: Exception) {
+            null
+        }
         val cpu = try {
             val output = runCommand(listOf("dumpsys", "cpuinfo"))
             Regex("""(?m)^\s*([0-9]+(?:\.[0-9]+)?%)\s+.*?\b${Regex.escape(packageName)}\b""")
                 .find(output)
                 ?.groupValues?.get(1)?.removeSuffix("%")?.toDoubleOrNull()
-        } catch (_: Exception) null
+        } catch (_: Exception) {
+            null
+        }
         return pss to cpu
     }
 
