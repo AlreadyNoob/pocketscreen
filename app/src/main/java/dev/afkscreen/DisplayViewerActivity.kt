@@ -422,7 +422,6 @@ private fun ViewerContent(
     }
 
     LaunchedEffect(fullScreen) {
-        controlsVisible = true
         val controller = activity.window.insetsController ?: return@LaunchedEffect
         if (fullScreen) {
             controller.systemBarsBehavior =
@@ -449,7 +448,10 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
-                    onOutsideTap = { fullScreen = false },
+                    onOutsideDoubleTap = {
+                        fullScreen = false
+                        controlsVisible = true
+                    },
                 )
                 if (controlsVisible) ViewerToolbar(
                     fullScreen = true,
@@ -803,7 +805,10 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
-                    onOutsideTap = { fullScreen = true },
+                    onOutsideDoubleTap = {
+                        fullScreen = true
+                        controlsVisible = false
+                    },
                 )
             }
 
@@ -943,7 +948,7 @@ private fun DisplayPreview(
     onKeyboardKey: (Int) -> Unit,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
-    onOutsideTap: (() -> Unit)? = null,
+    onOutsideDoubleTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
     val currentHeight by rememberUpdatedState(height)
@@ -1069,9 +1074,9 @@ private fun DisplayPreview(
                 }
             },
         )
-        if (onOutsideTap != null) {
-            val outsideTapModifier = Modifier.pointerInput(onOutsideTap) {
-                detectTapGestures(onTap = { onOutsideTap() })
+        if (onOutsideDoubleTap != null) {
+            val outsideTapModifier = Modifier.pointerInput(onOutsideDoubleTap) {
+                detectTapGestures(onDoubleTap = { onOutsideDoubleTap() })
             }
             val sideGutter = (maxWidth - viewWidth) / 2
             val topGutter = (maxHeight - viewHeight) / 2
