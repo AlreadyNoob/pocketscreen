@@ -476,8 +476,8 @@ private fun ViewerContent(
                     onHideControls = { controlsVisible = false },
                     translucent = true,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    screenDimmed = screenDimmed,
-                    onToggleScreenDimmed = { toggleScreenDimmed() },
+                    screenDimmed = activity.screenDimmed,
+                    onToggleScreenDimmed = { activity.toggleScreenDimmed() },
                 )
                 if (controlsVisible && inputBarVisible) Row(
                     Modifier.align(Alignment.BottomCenter)
@@ -552,8 +552,8 @@ private fun ViewerContent(
                 onScreenshot = { saveScreenshot() },
                 onRestart = { restartApp() },
                 onStop = { requestStopSession() },
-                screenDimmed = screenDimmed,
-                onToggleScreenDimmed = { toggleScreenDimmed() },
+                screenDimmed = activity.screenDimmed,
+                onToggleScreenDimmed = { activity.toggleScreenDimmed() },
             )
 
             if (showRunningApps) {
