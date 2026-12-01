@@ -340,7 +340,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 recordDiagnostic("Could not sample frame for display ${session.display.display.displayId}.", error)
             }
         }
-        if (session.previewEnabled && now - session.lastPreviewFrameAt >= PREVIEW_FRAME_INTERVAL_MS) {
+        if ((session.previewEnabled || session.latestPreviewFrame == null) &&
+            now - session.lastPreviewFrameAt >= PREVIEW_FRAME_INTERVAL_MS
+        ) {
             session.lastPreviewFrameAt = now
             try {
                 session.latestPreviewFrame = imageToPreviewJpeg(image, PREVIEW_MAX_WIDTH, PREVIEW_JPEG_QUALITY)
