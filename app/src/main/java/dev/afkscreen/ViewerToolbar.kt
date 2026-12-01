@@ -58,11 +58,15 @@ internal fun ViewerToolbar(
         AfkIconButton(R.drawable.ic_nav_recents, "Recents", { onKey(KeyEvent.KEYCODE_APP_SWITCH) })
         Spacer(Modifier.weight(1f))
         AfkIconButton(R.drawable.ic_keyboard, "Keyboard input", onToggleKeyboard)
-        AfkIconButton(R.drawable.ic_rotate, "Rotate display", onRotate)
         AfkIconButton(
             R.drawable.ic_fullscreen,
             if (fullScreen) "Exit full screen" else "Full screen",
             onToggleFullScreen,
+        )
+        AfkIconButton(
+            R.drawable.ic_screen_dim,
+            if (screenDimmed) "Screen dimmed; Volume Down restores it" else "Dim screen",
+            onToggleScreenDimmed,
         )
         AfkIconButton(R.drawable.ic_home_dashboard, "PocketScreen home", onReturnHome)
         AfkMenuBox(
@@ -75,6 +79,13 @@ internal fun ViewerToolbar(
                     onClick = {
                         menuOpen = false
                         onApps()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Rotate display") },
+                    onClick = {
+                        menuOpen = false
+                        onRotate()
                     },
                 )
                 DropdownMenuItem(
