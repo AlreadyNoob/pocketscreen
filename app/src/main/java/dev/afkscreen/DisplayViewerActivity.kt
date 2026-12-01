@@ -83,6 +83,50 @@ class DisplayViewerActivity : ComponentActivity() {
     private var displayWidth = 720
     private var displayHeight = 1280
     private var displayDensity = 320
+    private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var wakingWithVolumeDown = false
+    var screenDimmed by mutableStateOf(false)
+        private set
+
+    fun toggleScreenDimmed() {
+        val attributes = window.attributes
+        if (screenDimmed) {
+            attributes.screenBrightness = brightnessBeforeDim
+            screenDimmed = false
+        } else {
+            brightnessBeforeDim = attributes.screenBrightness
+            attributes.screenBrightness = 0f
+            screenDimmed = true
+        }
+        window.attributes = attributes
+    }
+
+    private fun restoreScreenBrightness() {
+        if (!screenDimmed) return
+        val attributes = window.attributes
+        attributes.screenBrightness = brightnessBeforeDim
+        window.attributes = attributes
+        screenDimmed = false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && (screenDimmed || wakingWithVolumeDown)) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (screenDimmed) restoreScreenBrightness()
+                    wakingWithVolumeDown = true
+                }
+                KeyEvent.ACTION_UP -> wakingWithVolumeDown = false
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStop() {
+        restoreScreenBrightness()
+        super.onStop()
+    }
 
     override fun onDestroy() {
         if (isFinishing && displayId >= 0) {
@@ -405,7 +449,7 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
-                    onOutsideDoubleTap = { fullScreen = false },
+                    onOutsideTap = { fullScreen = false },
                 )
                 if (controlsVisible) ViewerToolbar(
                     fullScreen = true,
@@ -432,6 +476,8 @@ private fun ViewerContent(
                     onHideControls = { controlsVisible = false },
                     translucent = true,
                     modifier = Modifier.align(Alignment.TopCenter),
+                    screenDimmed = screenDimmed,
+                    onToggleScreenDimmed = { toggleScreenDimmed() },
                 )
                 if (controlsVisible && inputBarVisible) Row(
                     Modifier.align(Alignment.BottomCenter)
@@ -506,6 +552,8 @@ private fun ViewerContent(
                 onScreenshot = { saveScreenshot() },
                 onRestart = { restartApp() },
                 onStop = { requestStopSession() },
+                screenDimmed = screenDimmed,
+                onToggleScreenDimmed = { toggleScreenDimmed() },
             )
 
             if (showRunningApps) {
@@ -755,6 +803,7 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
+                    onOutsideTap = { fullScreen = true },
                 )
             }
 
@@ -894,7 +943,7 @@ private fun DisplayPreview(
     onKeyboardKey: (Int) -> Unit,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
-    onOutsideDoubleTap: (() -> Unit)? = null,
+    onOutsideTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
     val currentHeight by rememberUpdatedState(height)
@@ -1020,9 +1069,9 @@ private fun DisplayPreview(
                 }
             },
         )
-        if (onOutsideDoubleTap != null) {
-            val outsideTapModifier = Modifier.pointerInput(onOutsideDoubleTap) {
-                detectTapGestures(onDoubleTap = { onOutsideDoubleTap() })
+        if (onOutsideTap != null) {
+            val outsideTapModifier = Modifier.pointerInput(onOutsideTap) {
+                detectTapGestures(onTap = { onOutsideTap() })
             }
             val sideGutter = (maxWidth - viewWidth) / 2
             val topGutter = (maxHeight - viewHeight) / 2

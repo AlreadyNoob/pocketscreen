@@ -38,6 +38,8 @@ internal fun ViewerToolbar(
     onScreenshot: () -> Unit,
     onRestart: () -> Unit,
     onStop: () -> Unit,
+    screenDimmed: Boolean = false,
+    onToggleScreenDimmed: () -> Unit = {},
     modifier: Modifier = Modifier,
     onHideControls: (() -> Unit)? = null,
     translucent: Boolean = false,
@@ -73,6 +75,21 @@ internal fun ViewerToolbar(
                     onClick = {
                         menuOpen = false
                         onApps()
+                    },
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (screenDimmed) {
+                                "Screen dimmed · Volume Down restores"
+                            } else {
+                                "Dim screen · Volume Down to restore"
+                            },
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleScreenDimmed()
                     },
                 )
                 DropdownMenuItem(
