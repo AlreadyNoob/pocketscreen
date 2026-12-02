@@ -724,6 +724,18 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun setPhysicalDisplayPowerMode(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val service = displayService
+                ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
+            service.setPhysicalDisplayPowerMode(enabled)
+            Result.success(Unit)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not ${if (enabled) "restore" else "turn off"} the physical display", error)
+            Result.failure(error)
+        }
+    }
+
     suspend fun getPerformanceMetrics(displayId: Int): Result<String> = withContext(Dispatchers.IO) {
         try {
             val service = displayService

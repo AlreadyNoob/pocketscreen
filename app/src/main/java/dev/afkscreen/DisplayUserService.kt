@@ -77,6 +77,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private val saverDozeAddedWhitelist = mutableSetOf<String>()
     private val saverForceStoppedPackages = mutableSetOf<String>()
     private var saverDozeActive = false
+    private var physicalDisplayPoweredOff = false
     private val saverPolicyRunnable = Runnable {
         synchronized(this) {
             runCatching { syncSaverBackgroundPolicyLocked() }
@@ -95,6 +96,16 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private var inputInjectionMethod: Method? = null
 
     init {
+        physicalDisplayPoweredOff = this.context.getSharedPreferences(
+            "afkscreen_settings",
+            Context.MODE_PRIVATE,
+        ).getBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
+        if (physicalDisplayPoweredOff) {
+            runCatching { setPhysicalDisplayPowerMode(enabled = true) }
+                .onFailure {
+                    recordDiagnostic("Could not restore physical display power during service startup.", it)
+                }
+        }
         recordDiagnostic(
             "UserService started; appContextPackage=${this.context.packageName}; " +
                 "backendUid=${identityContext.backendUid}; backendPackage=${identityContext.backendPackageName}; " +
@@ -352,6 +363,62 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     override fun refreshSaverBackgroundPolicy() {
         synchronized(this) {
             syncSaverBackgroundPolicyLocked()
+        }
+    }
+
+    override fun setPhysicalDisplayPowerMode(enabled: Boolean) {
+        synchronized(this) {
+            if (enabled == !physicalDisplayPoweredOff) return
+            val preferences = this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
+            try {
+                if (!enabled) {
+                    check(preferences.edit().putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, true).commit()) {
+                        "Could not persist physical display recovery state."
+                    }
+                }
+                val surfaceControl = Class.forName("android.view.SurfaceControl")
+                check(
+                    HiddenApiBypass.addHiddenApiExemptions("Landroid/view/SurfaceControl;"),
+                ) { "HiddenApiBypass rejected the SurfaceControl exemption." }
+                val token = runCatching {
+                    HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
+                }.getOrNull()?.takeIf { it is android.os.IBinder }
+                    ?: HiddenApiBypass.getDeclaredMethod(
+                        surfaceControl,
+                        "getBuiltInDisplay",
+                        Int::class.javaPrimitiveType,
+                    ).invoke(null, BUILT_IN_DISPLAY_ID_MAIN)
+                    ?: throw IllegalStateException("Android did not provide an internal display token.")
+                check(token is android.os.IBinder) {
+                    "Android returned an invalid internal display token (${token.javaClass.name})."
+                }
+                val powerMode = if (enabled) PHYSICAL_DISPLAY_POWER_MODE_NORMAL else PHYSICAL_DISPLAY_POWER_MODE_OFF
+                HiddenApiBypass.getDeclaredMethod(
+                    surfaceControl,
+                    "setDisplayPowerMode",
+                    android.os.IBinder::class.java,
+                    Int::class.javaPrimitiveType,
+                ).invoke(null, token, powerMode)
+                physicalDisplayPoweredOff = !enabled
+                check(
+                    preferences.edit()
+                        .putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, physicalDisplayPoweredOff)
+                        .commit(),
+                ) { "Could not persist physical display power state." }
+                recordDiagnostic("Physical display power mode set to ${if (enabled) "NORMAL" else "OFF"}.")
+            } catch (error: Exception) {
+                if (!physicalDisplayPoweredOff) {
+                    preferences.edit().putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, false).apply()
+                }
+                recordDiagnostic(
+                    "Could not set physical display power mode to ${if (enabled) "NORMAL" else "OFF"}.",
+                    error,
+                )
+                throw IllegalStateException(
+                    "SurfaceControl display power control is unavailable: ${error.message}",
+                    error,
+                )
+            }
         }
     }
 
@@ -1605,6 +1672,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     override fun exit() {
         synchronized(this) {
+            runCatching {
+                if (physicalDisplayPoweredOff) setPhysicalDisplayPowerMode(enabled = true)
+            }.onFailure { recordDiagnostic("Could not restore physical display power during service shutdown.", it) }
             sessions.values.forEach {
                 it.outputDrainRunnable?.let(imageHandler::removeCallbacks)
                 releaseDisplay(it.display, it.reader)
@@ -1999,6 +2069,10 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     companion object {
         private const val SAVER_APP_POLICY_INTERVAL_MS = 30_000L
+        private const val PHYSICAL_DISPLAY_POWER_OFF_KEY = "dim_physical_display_power_off_active"
+        private const val PHYSICAL_DISPLAY_POWER_MODE_OFF = 0
+        private const val PHYSICAL_DISPLAY_POWER_MODE_NORMAL = 2
+        private const val BUILT_IN_DISPLAY_ID_MAIN = 0
         private const val ACTIVITY_DUMP_TIMEOUT_SECONDS = 5L
         private const val MAX_ACTIVITY_DUMP_BYTES = 1_000_000
         private const val METRICS_WINDOW_MS = 5_000L

@@ -92,7 +92,12 @@ class DisplayViewerActivity : ComponentActivity() {
     private var displayDensity = 320
     private var saverOutputIntervalMs = 1_000
     private val dimmedSaverMutex = Mutex()
+    private val physicalDisplayPowerMutex = Mutex()
     private var dimmedSaverSyncJob: Job? = null
+    private var physicalDisplayPowerJob: Job? = null
+    private var physicalDisplayPoweredOff = false
+    var dimFallbackVisible by mutableStateOf(false)
+        private set
     private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var keepScreenOnBeforeDim = false
     private var volumeUpPressed = false
@@ -103,7 +108,24 @@ class DisplayViewerActivity : ComponentActivity() {
 
     fun toggleScreenDimmed() {
         if (screenDimmed) {
-            restoreScreenBrightness()
+            if (physicalDisplayPoweredOff) {
+                physicalDisplayPowerJob = lifecycleScope.launch {
+                    requestPhysicalDisplayPowerMode(enabled = true)
+                        .onSuccess {
+                            physicalDisplayPoweredOff = false
+                            restoreScreenBrightness()
+                        }
+                        .onFailure {
+                            Toast.makeText(
+                                this@DisplayViewerActivity,
+                                "Could not restore the display. Keep the volume keys pressed and try again.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                }
+            } else {
+                restoreScreenBrightness()
+            }
         } else {
             val attributes = window.attributes
             brightnessBeforeDim = attributes.screenBrightness
@@ -113,12 +135,40 @@ class DisplayViewerActivity : ComponentActivity() {
             window.attributes = attributes
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             screenDimmed = true
+            dimFallbackVisible = true
+            syncDimmedSaverMode()
+            physicalDisplayPowerJob = lifecycleScope.launch {
+                requestPhysicalDisplayPowerMode(enabled = false)
+                    .onSuccess {
+                        physicalDisplayPoweredOff = true
+                        if (screenDimmed) {
+                            dimFallbackVisible = false
+                        } else {
+                            requestPhysicalDisplayPowerMode(enabled = true)
+                                .onSuccess { physicalDisplayPoweredOff = false }
+                                .onFailure {
+                                    Toast.makeText(
+                                        this@DisplayViewerActivity,
+                                        "Could not restore the display after Dim was cancelled.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                        }
+                    }
+                    .onFailure {
+                        Toast.makeText(
+                            this@DisplayViewerActivity,
+                            "Display power-off isn't supported here; using the black-screen fallback.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }
         }
-        syncDimmedSaverMode()
     }
 
     private fun restoreScreenBrightness() {
         if (!screenDimmed) return
+        dimFallbackVisible = false
         val attributes = window.attributes
         attributes.screenBrightness = brightnessBeforeDim
         window.attributes = attributes
@@ -127,6 +177,24 @@ class DisplayViewerActivity : ComponentActivity() {
         }
         screenDimmed = false
         syncDimmedSaverMode()
+    }
+
+    private suspend fun requestPhysicalDisplayPowerMode(enabled: Boolean): Result<Unit> {
+        return physicalDisplayPowerMutex.withLock {
+            val backendState = withTimeoutOrNull(DIMMED_SAVER_CONNECT_TIMEOUT_MS) {
+                ShizukuBridge.state.first { state ->
+                    state == ShizukuBridge.State.Ready ||
+                        state == ShizukuBridge.State.Unavailable ||
+                        state == ShizukuBridge.State.PermissionRequired ||
+                        state == ShizukuBridge.State.PermissionDenied ||
+                        state is ShizukuBridge.State.Error
+                }
+            }
+            if (backendState != ShizukuBridge.State.Ready) {
+                return@withLock Result.failure(IllegalStateException("Display service isn't ready."))
+            }
+            ShizukuBridge.setPhysicalDisplayPowerMode(enabled)
+        }
     }
 
     fun onViewerSurfaceChanged(surface: Surface?) {
@@ -183,7 +251,7 @@ class DisplayViewerActivity : ComponentActivity() {
                     }
                     if (screenDimmed && volumeUpPressed && volumeDownPressed) {
                         volumeChordConsumed = true
-                        restoreScreenBrightness()
+                        toggleScreenDimmed()
                     }
                 }
                 KeyEvent.ACTION_UP -> {
@@ -202,6 +270,21 @@ class DisplayViewerActivity : ComponentActivity() {
 
     override fun onStop() {
         restoreScreenBrightness()
+        val pendingPowerOperation = physicalDisplayPowerJob
+        if (physicalDisplayPoweredOff || pendingPowerOperation?.isActive == true) {
+            physicalDisplayPowerJob = lifecycleScope.launch {
+                pendingPowerOperation?.join()
+                requestPhysicalDisplayPowerMode(enabled = true)
+                    .onSuccess { physicalDisplayPoweredOff = false }
+                    .onFailure {
+                        Toast.makeText(
+                            this@DisplayViewerActivity,
+                            "Could not restore physical display power when leaving the viewer.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }
+        }
         volumeUpPressed = false
         volumeDownPressed = false
         volumeChordConsumed = false
@@ -1019,7 +1102,7 @@ private fun ViewerContent(
             }
         }
         }
-        if (activity.screenDimmed) {
+        if (activity.screenDimmed && activity.dimFallbackVisible) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Color.Black)
