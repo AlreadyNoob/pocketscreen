@@ -95,7 +95,9 @@ class DisplayViewerActivity : ComponentActivity() {
     private var dimmedSaverSyncJob: Job? = null
     private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var keepScreenOnBeforeDim = false
-    private var wakingWithVolumeDown = false
+    private var volumeUpPressed = false
+    private var volumeDownPressed = false
+    private var volumeChordConsumed = false
     var screenDimmed by mutableStateOf(false)
         private set
 
@@ -169,13 +171,29 @@ class DisplayViewerActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && (screenDimmed || wakingWithVolumeDown)) {
+        if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            (screenDimmed || volumeChordConsumed)
+        ) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
-                    if (screenDimmed) restoreScreenBrightness()
-                    wakingWithVolumeDown = true
+                    if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                        volumeUpPressed = true
+                    } else {
+                        volumeDownPressed = true
+                    }
+                    if (screenDimmed && volumeUpPressed && volumeDownPressed) {
+                        volumeChordConsumed = true
+                        restoreScreenBrightness()
+                    }
                 }
-                KeyEvent.ACTION_UP -> wakingWithVolumeDown = false
+                KeyEvent.ACTION_UP -> {
+                    if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                        volumeUpPressed = false
+                    } else {
+                        volumeDownPressed = false
+                    }
+                    if (!volumeUpPressed && !volumeDownPressed) volumeChordConsumed = false
+                }
             }
             return true
         }
@@ -184,6 +202,9 @@ class DisplayViewerActivity : ComponentActivity() {
 
     override fun onStop() {
         restoreScreenBrightness()
+        volumeUpPressed = false
+        volumeDownPressed = false
+        volumeChordConsumed = false
         super.onStop()
     }
 
