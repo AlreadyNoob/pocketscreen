@@ -158,7 +158,8 @@ class DisplayViewerActivity : ComponentActivity() {
                     .onFailure {
                         Toast.makeText(
                             this@DisplayViewerActivity,
-                            "Display power-off isn't supported here; using the black-screen fallback.",
+                            "Display power-off failed (${it.message.orEmpty().take(120)}); " +
+                                "using the black-screen fallback.",
                             Toast.LENGTH_LONG,
                         ).show()
                     }

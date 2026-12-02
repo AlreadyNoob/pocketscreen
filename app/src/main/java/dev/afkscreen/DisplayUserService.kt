@@ -380,25 +380,16 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 check(
                     HiddenApiBypass.addHiddenApiExemptions("Landroid/view/SurfaceControl;"),
                 ) { "HiddenApiBypass rejected the SurfaceControl exemption." }
-                val token = runCatching {
-                    HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
-                }.getOrNull()?.takeIf { it is android.os.IBinder }
-                    ?: HiddenApiBypass.getDeclaredMethod(
-                        surfaceControl,
-                        "getBuiltInDisplay",
-                        Int::class.javaPrimitiveType,
-                    ).invoke(null, BUILT_IN_DISPLAY_ID_MAIN)
-                    ?: throw IllegalStateException("Android did not provide an internal display token.")
-                check(token is android.os.IBinder) {
-                    "Android returned an invalid internal display token (${token.javaClass.name})."
-                }
+                val displayTokens = physicalDisplayTokens(surfaceControl)
                 val powerMode = if (enabled) PHYSICAL_DISPLAY_POWER_MODE_NORMAL else PHYSICAL_DISPLAY_POWER_MODE_OFF
-                HiddenApiBypass.getDeclaredMethod(
-                    surfaceControl,
-                    "setDisplayPowerMode",
-                    android.os.IBinder::class.java,
-                    Int::class.javaPrimitiveType,
-                ).invoke(null, token, powerMode)
+                displayTokens.forEach { token ->
+                    HiddenApiBypass.getDeclaredMethod(
+                        surfaceControl,
+                        "setDisplayPowerMode",
+                        android.os.IBinder::class.java,
+                        Int::class.javaPrimitiveType,
+                    ).invoke(null, token, powerMode)
+                }
                 physicalDisplayPoweredOff = !enabled
                 check(
                     preferences.edit()
@@ -407,19 +398,124 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 ) { "Could not persist physical display power state." }
                 recordDiagnostic("Physical display power mode set to ${if (enabled) "NORMAL" else "OFF"}.")
             } catch (error: Exception) {
+                val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
                 if (!physicalDisplayPoweredOff) {
                     preferences.edit().putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, false).apply()
                 }
                 recordDiagnostic(
                     "Could not set physical display power mode to ${if (enabled) "NORMAL" else "OFF"}.",
-                    error,
+                    cause,
                 )
                 throw IllegalStateException(
-                    "SurfaceControl display power control is unavailable: ${error.message}",
-                    error,
+                    "SurfaceControl display power control is unavailable: ${cause.message}",
+                    cause,
                 )
             }
         }
+    }
+
+    private fun physicalDisplayTokens(surfaceControl: Class<*>): List<android.os.IBinder> {
+        val honorAndroid14 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            Build.BRAND.equals("honor", ignoreCase = true) &&
+            runCatching {
+                HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken")
+            }.isSuccess
+        if (honorAndroid14) {
+            val token = HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
+            return listOf(
+                token as? android.os.IBinder
+                    ?: throw IllegalStateException("Android did not provide an internal display token."),
+            )
+        }
+        val surfaceControlIdsMethod = runCatching {
+            HiddenApiBypass.getDeclaredMethod(surfaceControl, "getPhysicalDisplayIds")
+        }.getOrNull()
+        if (surfaceControlIdsMethod == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return listOf(internalDisplayToken(surfaceControl))
+        }
+        val displayControl = if (surfaceControlIdsMethod == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            systemServerDisplayControl()
+        } else {
+            null
+        }
+        val idsClass = displayControl ?: surfaceControl
+        val idsMethod = surfaceControlIdsMethod ?: HiddenApiBypass.getDeclaredMethod(
+            idsClass,
+            "getPhysicalDisplayIds",
+        )
+        val physicalIds = idsMethod.invoke(null) as? LongArray
+            ?: throw IllegalStateException("Android did not return physical display IDs.")
+        if (physicalIds.isNotEmpty()) {
+            return physicalIds.map { physicalId ->
+                val token = HiddenApiBypass.getDeclaredMethod(
+                    idsClass,
+                    "getPhysicalDisplayToken",
+                    Long::class.javaPrimitiveType,
+                ).invoke(null, physicalId)
+                token as? android.os.IBinder
+                    ?: throw IllegalStateException("Android returned an invalid token for physical display $physicalId.")
+            }
+        }
+        check(surfaceControlIdsMethod == null && displayControl == null) {
+            "Android reported no physical displays."
+        }
+
+        return listOf(internalDisplayToken(surfaceControl))
+    }
+
+    private fun internalDisplayToken(surfaceControl: Class<*>): android.os.IBinder {
+        val token = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            HiddenApiBypass.getDeclaredMethod(
+                surfaceControl,
+                "getBuiltInDisplay",
+                Int::class.javaPrimitiveType,
+            ).invoke(null, BUILT_IN_DISPLAY_ID_MAIN)
+        } else {
+            HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
+        }
+        return token as? android.os.IBinder
+            ?: throw IllegalStateException("Android did not provide an internal display token.")
+    }
+
+    private fun systemServerDisplayControl(): Class<*> {
+        check(
+            HiddenApiBypass.addHiddenApiExemptions(
+                "Lcom/android/internal/os/ClassLoaderFactory;",
+                "Lcom/android/server/display/DisplayControl;",
+                "Ljava/lang/Runtime;",
+            ),
+        ) { "HiddenApiBypass rejected Android 14+ display API exemptions." }
+        val factory = Class.forName("com.android.internal.os.ClassLoaderFactory")
+        val classLoader = HiddenApiBypass.getDeclaredMethod(
+            factory,
+            "createClassLoader",
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            ClassLoader::class.java,
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            String::class.java,
+        ).invoke(
+            null,
+            android.system.Os.getenv("SYSTEMSERVERCLASSPATH")
+                ?: throw IllegalStateException("SYSTEMSERVERCLASSPATH is unavailable."),
+            null,
+            null,
+            ClassLoader.getSystemClassLoader(),
+            0,
+            true,
+            null,
+        ) as? ClassLoader ?: throw IllegalStateException("Could not create the system-server class loader.")
+        val displayControl = classLoader.loadClass("com.android.server.display.DisplayControl")
+        HiddenApiBypass.getDeclaredMethod(
+            Runtime::class.java,
+            "loadLibrary0",
+            Class::class.java,
+            String::class.java,
+        ).apply { isAccessible = true }
+            .invoke(Runtime.getRuntime(), displayControl, "android_servers")
+        return displayControl
     }
 
     override fun getResourceUsage(displayId: Int): String {
