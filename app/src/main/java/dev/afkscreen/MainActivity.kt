@@ -1872,11 +1872,13 @@ private fun Dashboard(activity: MainActivity) {
                         item {
                             val setupItems = buildList<SetupItem> {
                                 if (shizukuState != ShizukuBridge.State.Ready) {
+                                    val shizukuErrorMessage =
+                                        (shizukuState as? ShizukuBridge.State.Error)?.message
                                     add(
                                         SetupItem(
                                             title = when {
                                                 ShizukuBridge.backendLabel == "Root" -> "Root access isn't ready yet"
-                                                shizukuState is ShizukuBridge.State.Error -> shizukuState.message
+                                                shizukuErrorMessage != null -> shizukuErrorMessage
                                                 shizukuState == ShizukuBridge.State.Binding -> "Connecting to Shizuku…"
                                                 else -> "Shizuku isn't running or hasn't been allowed yet"
                                             },
