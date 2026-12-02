@@ -29,7 +29,7 @@ import rikka.shizuku.Shizuku
 object ShizukuBridge {
     private const val TAG = "AFKScreen.Shizuku"
     private const val PERMISSION_REQUEST_CODE = 1001
-    private const val BIND_TIMEOUT_MS = 15_000L
+    private const val BIND_TIMEOUT_MS = 35_000L
     private const val SETTINGS_FILE = "afkscreen_settings"
     private const val ACCESS_BACKEND_KEY = "access_backend"
     private const val ROOT_BACKEND = "root"
@@ -78,7 +78,7 @@ object ShizukuBridge {
             runCatching { unbindShizukuUserService() }
             mutableState.value = State.Error(
                 "Shizuku permission is granted, but PocketScreen's display service did not start within " +
-                    "15 seconds. Check Shizuku/OmniShizuku service logs.",
+                    "${BIND_TIMEOUT_MS / 1_000} seconds. Check Shizuku/OmniShizuku service logs.",
             )
         }
     }
