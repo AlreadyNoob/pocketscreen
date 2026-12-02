@@ -3270,19 +3270,26 @@ private fun Dashboard(activity: MainActivity) {
                                     onCheckedChange = {
                                         forceStopAppsInSaver = it
                                         settings.edit().putBoolean("force_stop_apps_in_saver", it).apply()
+                                        if (!it && forceStopBackgroundAppsInSaver) {
+                                            forceStopBackgroundAppsInSaver = false
+                                            settings.edit()
+                                                .putBoolean("force_stop_background_apps_in_saver", false)
+                                                .apply()
+                                        }
                                         refreshSaverBackgroundPolicy()
                                     },
                                 )
                                 SettingToggleRow(
                                     title = "Automatically stop background user apps",
-                                    supporting = "Detects background user-app processes every 30 seconds; system apps are only affected by your app-picker selection.",
+                                    supporting = "Automatically enables force-stop in Saver. Detects background user-app processes every 30 seconds; system apps are only affected by your app-picker selection.",
                                     checked = forceStopBackgroundAppsInSaver,
-                                    enabled = forceStopAppsInSaver,
                                     onCheckedChange = {
                                         forceStopBackgroundAppsInSaver = it
-                                        settings.edit()
-                                            .putBoolean("force_stop_background_apps_in_saver", it)
-                                            .apply()
+                                        if (it && !forceStopAppsInSaver) {
+                                            forceStopAppsInSaver = true
+                                            settings.edit().putBoolean("force_stop_apps_in_saver", true).apply()
+                                        }
+                                        settings.edit().putBoolean("force_stop_background_apps_in_saver", it).apply()
                                         refreshSaverBackgroundPolicy()
                                     },
                                 )
