@@ -696,6 +696,22 @@ object ShizukuBridge {
             }
         }
 
+    suspend fun setViewerDimmedSaver(
+        displayId: Int,
+        enabled: Boolean,
+        intervalMs: Int,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val service = displayService
+                ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
+            service.setViewerDimmedSaver(displayId, enabled, intervalMs)
+            Result.success(Unit)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not update dimmed Saver for display $displayId", error)
+            Result.failure(error)
+        }
+    }
+
     suspend fun getPerformanceMetrics(displayId: Int): Result<String> = withContext(Dispatchers.IO) {
         try {
             val service = displayService

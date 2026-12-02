@@ -44,6 +44,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         val targetPackage: String?,
         var saverOriginalResolution: DisplayResolution? = null,
         var viewerSurface: Surface? = null,
+        var dimmedViewerSurface: Surface? = null,
+        var dimmedSaverEnabled: Boolean = false,
         @Volatile var screenshotWaiter: CompletableFuture<ByteArray>? = null,
         @Volatile var previewEnabled: Boolean = false,
         @Volatile var latestPreviewFrame: ByteArray? = null,
@@ -190,6 +192,103 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 "Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
                     "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
                     "intervalMs=${session.outputIntervalMs}; viewerAttached=${session.viewerSurface != null}.",
+            )
+        }
+    }
+
+    override fun setViewerDimmedSaver(displayId: Int, enabled: Boolean, intervalMs: Int) {
+        require(!enabled || intervalMs in SAVER_OUTPUT_INTERVALS_MS) {
+            "Saver output interval must be 500, 1000, 2000, or 5000 milliseconds."
+        }
+        synchronized(this) {
+            val session = sessions[displayId]
+                ?: throw IllegalStateException("Cannot configure dimmed Saver: display $displayId is not active.")
+            if (enabled == session.dimmedSaverEnabled) return
+            if (enabled) {
+                val original = session.saverOriginalResolution
+                    ?: DisplayResolution(session.width, session.height, session.densityDpi)
+                val previousResolution = DisplayResolution(session.width, session.height, session.densityDpi)
+                val previousOriginalResolution = session.saverOriginalResolution
+                val previousSaverEnabled = session.saverEnabled
+                val previousIntervalMs = session.outputIntervalMs
+                val viewerSurface = session.viewerSurface?.takeIf { it.isValid }
+                    ?: session.dimmedViewerSurface?.takeIf { it.isValid }
+                val target = if (
+                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
+                    session.targetPackage?.let {
+                        it !in UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
+                    } != false
+                ) {
+                    SaverDomain.scaledResolution(
+                        original.width,
+                        original.height,
+                        original.densityDpi,
+                        UnifiedPocketSettings.saverResolutionScale(context),
+                    )
+                } else {
+                    original
+                }
+                try {
+                    session.dimmedViewerSurface = viewerSurface
+                    session.viewerSurface = null
+                    session.display.setSurface(session.reader.surface)
+                    session.saverOriginalResolution = original
+                    session.saverEnabled = true
+                    session.outputIntervalMs = intervalMs
+                    session.previewEnabled = false
+                    resizeDisplayLocked(session, target)
+                    session.dimmedSaverEnabled = true
+                    applyOutputPacingLocked(session)
+                } catch (error: Exception) {
+                    session.dimmedSaverEnabled = false
+                    session.viewerSurface = viewerSurface
+                    session.dimmedViewerSurface = null
+                    session.saverOriginalResolution = previousOriginalResolution
+                    session.saverEnabled = previousSaverEnabled
+                    session.outputIntervalMs = previousIntervalMs
+                    runCatching {
+                        resizeDisplayLocked(session, previousResolution)
+                        session.display.setSurface(viewerSurface ?: session.reader.surface)
+                        applyOutputPacingLocked(session)
+                    }.onFailure { rollbackError ->
+                        recordDiagnostic("Could not roll back dimmed Saver for display $displayId.", rollbackError)
+                    }
+                    throw IllegalStateException("Could not enable dimmed Saver for display $displayId.", error)
+                }
+            } else {
+                val original = session.saverOriginalResolution
+                    ?: DisplayResolution(session.width, session.height, session.densityDpi)
+                val dimmedResolution = DisplayResolution(session.width, session.height, session.densityDpi)
+                val viewerSurface = session.dimmedViewerSurface?.takeIf { it.isValid }
+                try {
+                    session.viewerSurface = null
+                    resizeDisplayLocked(session, original)
+                    if (viewerSurface != null) {
+                        session.display.setSurface(viewerSurface)
+                        session.viewerSurface = viewerSurface
+                    }
+                    session.saverEnabled = false
+                    session.saverOriginalResolution = null
+                    session.dimmedSaverEnabled = false
+                    session.dimmedViewerSurface = null
+                    applyOutputPacingLocked(session)
+                } catch (error: Exception) {
+                    if (session.viewerSurface == null) {
+                        runCatching { resizeDisplayLocked(session, dimmedResolution) }
+                            .onFailure { rollbackError ->
+                                recordDiagnostic(
+                                    "Could not restore dimmed Saver after disable failed for display $displayId.",
+                                    rollbackError,
+                                )
+                            }
+                    }
+                    throw IllegalStateException("Could not disable dimmed Saver for display $displayId.", error)
+                }
+            }
+            recordDiagnostic(
+                "Dimmed Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
+                    "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
+                    "viewerSurfaceAttached=${session.viewerSurface != null}.",
             )
         }
     }
@@ -627,6 +726,13 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             requireNotNull(surface) { "Cannot attach viewer: Surface is null." }
             check(surface.isValid) { "Cannot attach viewer: Surface is invalid." }
             try {
+                if (session.dimmedSaverEnabled) {
+                    session.dimmedViewerSurface = surface
+                    session.display.setSurface(session.reader.surface)
+                    applyOutputPacingLocked(session)
+                    recordDiagnostic("Viewer Surface retained but Saver output kept active; displayId=$displayId.")
+                    return
+                }
                 session.display.setSurface(surface)
                 session.viewerSurface = surface
                 session.saverOriginalResolution?.let { resizeDisplayLocked(session, it) }
@@ -644,6 +750,18 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         synchronized(this) {
             val session = sessions[displayId] ?: return
             try {
+                if (session.dimmedSaverEnabled) {
+                    session.viewerSurface = null
+                    session.dimmedViewerSurface = null
+                    val original = session.saverOriginalResolution
+                    if (original != null) resizeDisplayLocked(session, original)
+                    session.saverOriginalResolution = null
+                    session.saverEnabled = false
+                    session.dimmedSaverEnabled = false
+                    session.display.setSurface(session.reader.surface)
+                    applyOutputPacingLocked(session)
+                    recordDiagnostic("Dimmed Saver disabled as viewer detached; displayId=$displayId.")
+                }
                 session.viewerSurface = null
                 val normalResolution = session.saverOriginalResolution
                 if (session.saverEnabled && normalResolution != null &&

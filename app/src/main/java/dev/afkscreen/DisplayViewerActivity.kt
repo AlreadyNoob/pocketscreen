@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.inputmethod.BaseInputConnection
@@ -72,6 +73,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.lifecycleScope
 import dev.afkscreen.AfkButton as Button
@@ -84,6 +90,9 @@ class DisplayViewerActivity : ComponentActivity() {
     private var displayWidth = 720
     private var displayHeight = 1280
     private var displayDensity = 320
+    private var saverOutputIntervalMs = 1_000
+    private val dimmedSaverMutex = Mutex()
+    private var dimmedSaverSyncJob: Job? = null
     private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var keepScreenOnBeforeDim = false
     private var wakingWithVolumeDown = false
@@ -103,6 +112,7 @@ class DisplayViewerActivity : ComponentActivity() {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             screenDimmed = true
         }
+        syncDimmedSaverMode()
     }
 
     private fun restoreScreenBrightness() {
@@ -114,6 +124,48 @@ class DisplayViewerActivity : ComponentActivity() {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         screenDimmed = false
+        syncDimmedSaverMode()
+    }
+
+    fun onViewerSurfaceChanged(surface: Surface?) {
+        if (surface?.isValid == true && screenDimmed) syncDimmedSaverMode()
+    }
+
+    private fun syncDimmedSaverMode() {
+        if (displayId < 0) return
+        dimmedSaverSyncJob?.cancel()
+        dimmedSaverSyncJob = lifecycleScope.launch {
+            dimmedSaverMutex.withLock {
+                val shouldEnable = screenDimmed
+                val backendState = withTimeoutOrNull(DIMMED_SAVER_CONNECT_TIMEOUT_MS) {
+                    ShizukuBridge.state.first { state ->
+                        state == ShizukuBridge.State.Ready ||
+                            state == ShizukuBridge.State.Unavailable ||
+                            state == ShizukuBridge.State.PermissionRequired ||
+                            state == ShizukuBridge.State.PermissionDenied ||
+                            state is ShizukuBridge.State.Error
+                    }
+                }
+                if (shouldEnable != screenDimmed) return@withLock
+                if (backendState != ShizukuBridge.State.Ready) {
+                    Toast.makeText(
+                        this@DisplayViewerActivity,
+                        "Saver couldn't sync with screen dimming: display service isn't ready.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@withLock
+                }
+                ShizukuBridge.setViewerDimmedSaver(displayId, shouldEnable, saverOutputIntervalMs)
+                    .onFailure {
+                        Toast.makeText(
+                            this@DisplayViewerActivity,
+                            "Saver couldn't ${if (shouldEnable) "start" else "stop"} with screen dimming: " +
+                                "${it.message}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -168,6 +220,9 @@ class DisplayViewerActivity : ComponentActivity() {
         displayWidth = intent.getIntExtra(EXTRA_WIDTH, 720)
         displayHeight = intent.getIntExtra(EXTRA_HEIGHT, 1280)
         displayDensity = intent.getIntExtra(EXTRA_DENSITY, 320)
+        saverOutputIntervalMs = SaverDomain.normalizedInterval(
+            intent.getIntExtra(EXTRA_SAVER_OUTPUT_INTERVAL, 1_000),
+        )
         if (displayId < 0) {
             Toast.makeText(this, "No active virtual display was selected.", Toast.LENGTH_LONG).show()
             finish()
@@ -216,6 +271,8 @@ class DisplayViewerActivity : ComponentActivity() {
         const val EXTRA_HEIGHT = "display_height"
         const val EXTRA_DENSITY = "display_density"
         const val EXTRA_START_DIMMED = "start_dimmed"
+        const val EXTRA_SAVER_OUTPUT_INTERVAL = "saver_output_interval_ms"
+        private const val DIMMED_SAVER_CONNECT_TIMEOUT_MS = 30_000L
     }
 }
 
@@ -459,6 +516,7 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
+                    onViewerSurfaceChanged = { activity.onViewerSurfaceChanged(it) },
                     onOutsideDoubleTap = {
                         fullScreen = false
                         controlsVisible = true
@@ -822,6 +880,7 @@ private fun ViewerContent(
                     onKeyboardKey = { injectKey(it) },
                     onStatus = { status = it },
                     onAttachedChanged = { isAttached = it },
+                    onViewerSurfaceChanged = { activity.onViewerSurfaceChanged(it) },
                     onOutsideDoubleTap = {
                         fullScreen = true
                         controlsVisible = false
@@ -978,6 +1037,7 @@ private fun DisplayPreview(
     onKeyboardKey: (Int) -> Unit,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
+    onViewerSurfaceChanged: (Surface?) -> Unit,
     onOutsideDoubleTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
@@ -1040,6 +1100,7 @@ private fun DisplayPreview(
                                             Context.MODE_PRIVATE,
                                         ).getInt("viewer_frame_rate", 60)
                                         ShizukuBridge.setViewerFrameRate(displayId, fps)
+                                        onViewerSurfaceChanged(holder.surface)
                                     }
                                     .onFailure {
                                         onStatus("Viewer couldn't connect to this display.")
@@ -1056,6 +1117,7 @@ private fun DisplayPreview(
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             onAttachedChanged(false)
+                            onViewerSurfaceChanged(null)
                             scope.launch {
                                 ShizukuBridge.detachViewerSurface(displayId)
                                     .onFailure {

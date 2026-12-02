@@ -43,4 +43,5 @@ interface IDisplayService {
     String executeShellCommand(String command) = 35;
     void setViewerKeyboardEnabled(int displayId, boolean enabled) = 36;
     String getResourceUsage(int displayId) = 37;
+    void setViewerDimmedSaver(int displayId, boolean enabled, int intervalMs) = 38;
 }

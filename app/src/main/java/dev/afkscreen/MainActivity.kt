@@ -1522,6 +1522,7 @@ private fun Dashboard(activity: MainActivity) {
             .putExtra(DisplayViewerActivity.EXTRA_WIDTH, session.width)
             .putExtra(DisplayViewerActivity.EXTRA_HEIGHT, session.height)
             .putExtra(DisplayViewerActivity.EXTRA_DENSITY, session.density)
+            .putExtra(DisplayViewerActivity.EXTRA_SAVER_OUTPUT_INTERVAL, session.outputIntervalMs)
             .putExtra(DisplayViewerActivity.EXTRA_START_DIMMED, startDimmed)
         if (session.saverEnabled && returnToNormalInViewer) {
             scope.launch {
