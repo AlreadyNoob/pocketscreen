@@ -97,14 +97,19 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private var inputInjectionMethod: Method? = null
 
     init {
-        physicalDisplayPoweredOff =
+        val globalRecoveryPending = try {
             Settings.Global.getInt(
                 this.context.contentResolver,
                 PHYSICAL_DISPLAY_RECOVERY_SETTING,
                 0,
-            ) != 0 ||
-                this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
-                    .getBoolean(LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
+            ) != 0
+        } catch (error: Exception) {
+            recordDiagnostic("Could not read the physical display recovery setting during startup.", error)
+            false
+        }
+        val legacyRecoveryPending = this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
+            .getBoolean(LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
+        physicalDisplayPoweredOff = globalRecoveryPending || legacyRecoveryPending
         if (physicalDisplayPoweredOff) {
             runCatching { setPhysicalDisplayPowerMode(enabled = true) }
                 .onFailure {

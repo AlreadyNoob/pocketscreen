@@ -1874,17 +1874,24 @@ private fun Dashboard(activity: MainActivity) {
                                 if (shizukuState != ShizukuBridge.State.Ready) {
                                     add(
                                         SetupItem(
-                                            title = if (ShizukuBridge.backendLabel == "Root") {
-                                                "Root access isn't ready yet"
-                                            } else {
-                                                "Shizuku isn't running or hasn't been allowed yet"
+                                            title = when {
+                                                ShizukuBridge.backendLabel == "Root" -> "Root access isn't ready yet"
+                                                shizukuState is ShizukuBridge.State.Error -> shizukuState.message
+                                                shizukuState == ShizukuBridge.State.Binding -> "Connecting to Shizuku…"
+                                                else -> "Shizuku isn't running or hasn't been allowed yet"
                                             },
-                                            action = if (shizukuState == ShizukuBridge.State.PermissionRequired) {
-                                                "Grant"
-                                            } else {
-                                                "Connect"
+                                            action = when (shizukuState) {
+                                                ShizukuBridge.State.PermissionRequired -> "Grant"
+                                                ShizukuBridge.State.Binding -> "Connecting…"
+                                                else -> "Retry"
                                             },
-                                            onAction = ShizukuBridge::requestPermission,
+                                            onAction = {
+                                                if (shizukuState == ShizukuBridge.State.PermissionRequired) {
+                                                    ShizukuBridge.requestPermission()
+                                                } else {
+                                                    ShizukuBridge.refreshStatus()
+                                                }
+                                            },
                                         ),
                                     )
                                     add(

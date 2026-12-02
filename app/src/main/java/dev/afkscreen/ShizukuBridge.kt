@@ -76,7 +76,10 @@ object ShizukuBridge {
         if (isBinding && displayService == null) {
             isBinding = false
             runCatching { unbindShizukuUserService() }
-            mutableState.value = State.Error("Shizuku did not connect the display service. Tap Fix to retry or use root access.")
+            mutableState.value = State.Error(
+                "Shizuku permission is granted, but PocketScreen's display service did not start within " +
+                    "15 seconds. Check Shizuku/OmniShizuku service logs.",
+            )
         }
     }
 
@@ -893,7 +896,13 @@ object ShizukuBridge {
                     "Shizuku binder alive: $binderAlive\nPermission check failed\n${Log.getStackTraceString(error)}",
                 )
             }
-            val header = "Shizuku binder alive: $binderAlive\nShizuku permission granted: $permissionGranted"
+            val connectionState = when (val current = mutableState.value) {
+                is State.Error -> "Error: ${current.message}"
+                else -> current.toString()
+            }
+            val header = "Shizuku binder alive: $binderAlive\n" +
+                "Shizuku permission granted: $permissionGranted\n" +
+                "Display service state: $connectionState"
             if (!binderAlive || !permissionGranted) {
                 return@withContext Result.success(header)
             }
