@@ -44,4 +44,5 @@ interface IDisplayService {
     void setViewerKeyboardEnabled(int displayId, boolean enabled) = 36;
     String getResourceUsage(int displayId) = 37;
     void setViewerDimmedSaver(int displayId, boolean enabled, int intervalMs) = 38;
+    void refreshSaverBackgroundPolicy() = 39;
 }

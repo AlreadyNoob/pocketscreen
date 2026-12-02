@@ -72,6 +72,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private val imageHandler = Handler(imageThread.looper)
     private val sessions = linkedMapOf<Int, SessionResources>()
     private val diagnosticBuffer = StringBuilder()
+    private val saverDozeAddedWhitelist = mutableSetOf<String>()
+    private val saverForceStoppedPackages = mutableSetOf<String>()
+    private var saverDozeActive = false
 
     @Volatile
     private var lastError = ""
@@ -188,6 +191,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 session.saverEnabled = false
             }
             applyOutputPacingLocked(session)
+            syncSaverBackgroundPolicyLocked()
             recordDiagnostic(
                 "Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
                     "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
@@ -285,6 +289,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                     throw IllegalStateException("Could not disable dimmed Saver for display $displayId.", error)
                 }
             }
+            syncSaverBackgroundPolicyLocked()
             recordDiagnostic(
                 "Dimmed Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
                     "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
@@ -311,6 +316,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 viewerAttached = session.viewerSurface?.isValid == true,
             )
         }
+
         val resumedOnDisplay = snapshot.targetPackage?.let { packageName ->
             readResumedActivityOnDisplay(packageName, displayId)
         }
@@ -333,6 +339,12 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             .toString()
         synchronized(this) { recordDiagnostic("Performance metrics; $metrics") }
         return metrics
+    }
+
+    override fun refreshSaverBackgroundPolicy() {
+        synchronized(this) {
+            syncSaverBackgroundPolicyLocked()
+        }
     }
 
     override fun getResourceUsage(displayId: Int): String {
@@ -481,6 +493,106 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         val shouldListen = !session.saverEnabled && !viewerAttached
         reader.setOnImageAvailableListener(if (shouldListen) ::drainImages else null, if (shouldListen) imageHandler else null)
         if (shouldPace) scheduleOutputDrainLocked(session)
+    }
+
+    private fun syncSaverBackgroundPolicyLocked() {
+        val saverActive = sessions.values.any { it.saverEnabled }
+        val shouldForceDoze = saverActive && UnifiedPocketSettings.enableSaverDoze(context)
+        val selectedPackages = UnifiedPocketSettings.saverForceStopPackages(context)
+        val shouldForceStopApps = saverActive &&
+            UnifiedPocketSettings.forceStopAppsInSaver(context) &&
+            selectedPackages.isNotEmpty()
+        try {
+            val protectedPackages = if (shouldForceDoze || shouldForceStopApps) {
+                saverProtectedPackagesLocked()
+            } else {
+                setOf(context.packageName)
+            }
+            if (shouldForceDoze) {
+                val whitelist = runCommand(listOf("cmd", "deviceidle", "whitelist"))
+                val additions = protectedPackages.filterNot {
+                    BackgroundProtectionDomain.isPackageWhitelisted(whitelist, it)
+                }
+                try {
+                    additions.forEach { packageName ->
+                        runCommand(listOf("cmd", "deviceidle", "whitelist", "+$packageName"))
+                        saverDozeAddedWhitelist += packageName
+                    }
+                    if (!saverDozeActive) runCommand(listOf("cmd", "deviceidle", "force-idle"))
+                    saverDozeActive = true
+                } catch (error: Exception) {
+                    if (!saverDozeActive) {
+                        additions.filter { it in saverDozeAddedWhitelist }.forEach { packageName ->
+                            runCatching {
+                                runCommand(listOf("cmd", "deviceidle", "whitelist", "-$packageName"))
+                                saverDozeAddedWhitelist -= packageName
+                            }.onFailure {
+                                recordDiagnostic("Could not roll back Doze whitelist for $packageName.", it)
+                            }
+                        }
+                    }
+                    throw error
+                }
+            } else if (saverDozeActive || saverDozeAddedWhitelist.isNotEmpty()) {
+                if (saverDozeActive) {
+                    runCommand(listOf("cmd", "deviceidle", "unforce"))
+                    saverDozeActive = false
+                }
+                saverDozeAddedWhitelist.toList().forEach { packageName ->
+                    val currentlyWhitelisted = BackgroundProtectionDomain.isPackageWhitelisted(
+                        runCommand(listOf("cmd", "deviceidle", "whitelist")),
+                        packageName,
+                    )
+                    if (currentlyWhitelisted) {
+                        runCommand(listOf("cmd", "deviceidle", "whitelist", "-$packageName"))
+                    }
+                    saverDozeAddedWhitelist -= packageName
+                }
+            }
+
+            if (shouldForceStopApps) {
+                val installedPackages = context.packageManager.getInstalledApplications(0)
+                    .mapTo(mutableSetOf()) { it.packageName }
+                val targets = SaverAppPolicyDomain.packagesToForceStop(
+                    installedPackages = installedPackages,
+                    selectedPackages = selectedPackages,
+                    protectedPackages = protectedPackages,
+                    mode = UnifiedPocketSettings.saverForceStopMode(context),
+                )
+                val failures = mutableListOf<String>()
+                (targets - saverForceStoppedPackages).forEach { packageName ->
+                    try {
+                        runCommand(listOf("am", "force-stop", packageName))
+                        saverForceStoppedPackages += packageName
+                    } catch (error: Exception) {
+                        failures += "$packageName: ${error.message}"
+                    }
+                }
+                check(failures.isEmpty()) {
+                    "Could not force-stop selected Saver apps: ${failures.joinToString("; ")}."
+                }
+            } else if (!saverActive) {
+                saverForceStoppedPackages.clear()
+            }
+        } catch (error: Exception) {
+            lastError = "Could not apply Saver Doze/force-stop policy: ${error.message}"
+            recordDiagnostic(lastError, error)
+            throw IllegalStateException(lastError, error)
+        }
+        recordDiagnostic(
+            "Saver background policy synced; saverActive=$saverActive; forcedDoze=$saverDozeActive; " +
+                "forceStopped=${saverForceStoppedPackages.size}.",
+        )
+    }
+
+    private fun saverProtectedPackagesLocked(): Set<String> = buildSet {
+        add(context.packageName)
+        sessions.values.forEach { session ->
+            session.targetPackage?.let(::add)
+            queryTasksOnDisplay(session.display.display.displayId)
+                .mapNotNull { it.component?.packageName }
+                .forEach(::add)
+        }
     }
 
     private fun scheduleOutputDrainLocked(session: SessionResources) {
@@ -646,6 +758,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             sessions.remove(displayId)
             session.outputDrainRunnable?.let(imageHandler::removeCallbacks)
             releaseDisplay(session.display, session.reader)
+            syncSaverBackgroundPolicyLocked()
             recordDiagnostic("Stopped display $displayId after closing $removedCount hosted task(s).")
         }
     }
@@ -783,6 +896,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                     session.display.setSurface(session.reader.surface)
                 }
                 applyOutputPacingLocked(session)
+                syncSaverBackgroundPolicyLocked()
                 recordDiagnostic("Viewer Surface detached; persistent ImageReader restored; displayId=$displayId.")
             } catch (error: Exception) {
                 lastError = "Could not restore persistent ImageReader Surface for display $displayId: ${error.message}"
@@ -1466,6 +1580,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 releaseDisplay(it.display, it.reader)
             }
             sessions.clear()
+            runCatching { syncSaverBackgroundPolicyLocked() }
+                .onFailure { recordDiagnostic("Could not exit forced Doze during service shutdown.", it) }
             imageThread.quitSafely()
         }
     }

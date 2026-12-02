@@ -42,6 +42,8 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
     private val preferences = application.getSharedPreferences(CACHE_FILE, Context.MODE_PRIVATE)
     private val mutableApps = MutableStateFlow<List<LauncherApp>>(emptyList())
     val apps: StateFlow<List<LauncherApp>> = mutableApps.asStateFlow()
+    private val mutableInstalledApps = MutableStateFlow<List<InstalledApp>>(emptyList())
+    val installedApps: StateFlow<List<InstalledApp>> = mutableInstalledApps.asStateFlow()
     private val mutableRecentPackages = MutableStateFlow(readRecentPackages())
     val recentPackages: StateFlow<List<String>> = mutableRecentPackages.asStateFlow()
     private val iconCache = object : LruCache<String, Bitmap>(ICON_CACHE_BYTES) {
@@ -82,6 +84,24 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(Dispatchers.Default) {
             val packageManager = getApplication<Application>().packageManager
+            val installed = packageManager.getInstalledApplications(0).mapNotNull { appInfo ->
+                if (appInfo.packageName == getApplication<Application>().packageName) return@mapNotNull null
+                runCatching {
+                    val category = when {
+                        appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0 ->
+                            InstalledAppCategory.UPDATED_SYSTEM
+                        appInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0 ->
+                            InstalledAppCategory.SYSTEM
+                        else -> InstalledAppCategory.USER
+                    }
+                    InstalledApp(
+                        packageName = appInfo.packageName,
+                        label = packageManager.getApplicationLabel(appInfo).toString(),
+                        category = category,
+                    )
+                }.getOrNull()
+            }.sortedWith(compareBy({ it.category.ordinal }, { it.label.lowercase() }))
+            mutableInstalledApps.value = installed
             val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val results = packageManager.queryIntentActivities(
                 query,
@@ -148,6 +168,25 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
     private fun refreshPackage(packageName: String) {
         viewModelScope.launch(Dispatchers.Default) {
             val packageManager = getApplication<Application>().packageManager
+            val installedApp = runCatching {
+                if (packageName == getApplication<Application>().packageName) return@runCatching null
+                val info = packageManager.getApplicationInfo(packageName, 0)
+                val category = when {
+                    info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0 ->
+                        InstalledAppCategory.UPDATED_SYSTEM
+                    info.flags and ApplicationInfo.FLAG_SYSTEM != 0 -> InstalledAppCategory.SYSTEM
+                    else -> InstalledAppCategory.USER
+                }
+                InstalledApp(
+                    packageName,
+                    packageManager.getApplicationLabel(info).toString(),
+                    category,
+                )
+            }.getOrNull()
+            mutableInstalledApps.value = (
+                mutableInstalledApps.value.filterNot { it.packageName == packageName } +
+                    listOfNotNull(installedApp)
+                ).sortedWith(compareBy({ it.category.ordinal }, { it.label.lowercase() }))
             val app = runCatching {
                 val info = packageManager.getApplicationInfo(packageName, 0)
                 val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
@@ -163,6 +202,7 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun removePackage(packageName: String) {
         updatePackage(packageName, null)
+        mutableInstalledApps.value = mutableInstalledApps.value.filterNot { it.packageName == packageName }
         synchronized(iconCache) { iconCache.remove(packageName)?.recycle() }
         val updatedRecent = mutableRecentPackages.value.filterNot { it == packageName }
         mutableRecentPackages.value = updatedRecent

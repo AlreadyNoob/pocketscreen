@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.defaultMinSize
@@ -100,6 +101,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -281,6 +283,7 @@ private fun Dashboard(activity: MainActivity) {
     val stopAllConfirmationRequested by activity.stopAllConfirmationRequested.collectAsState()
     val launchForegroundAppRequested by activity.launchForegroundAppRequested.collectAsState()
     val apps by activity.appCatalog.apps.collectAsState()
+    val installedApps by activity.appCatalog.installedApps.collectAsState()
     val recentPackages by activity.appCatalog.recentPackages.collectAsState()
     val sessions = remember { mutableStateListOf<ActiveDisplay>() }
     var expandedPreviewDisplayId by remember { mutableStateOf<Int?>(null) }
@@ -382,6 +385,28 @@ private fun Dashboard(activity: MainActivity) {
     var returnToNormalInViewer by remember {
         mutableStateOf(settings.getBoolean("return_to_normal_in_viewer", true))
     }
+    var enableSaverDoze by remember {
+        mutableStateOf(settings.getBoolean("enable_saver_doze", false))
+    }
+    var forceStopAppsInSaver by remember {
+        mutableStateOf(settings.getBoolean("force_stop_apps_in_saver", false))
+    }
+    var saverForceStopMode by remember {
+        mutableStateOf(
+            if (settings.getString("saver_force_stop_mode", "blacklist") == "whitelist") {
+                SaverAppSelectionMode.WHITELIST
+            } else {
+                SaverAppSelectionMode.BLACKLIST
+            },
+        )
+    }
+    var saverForceStopPackages by remember {
+        mutableStateOf(settings.getStringSet("saver_force_stop_packages", emptySet()).orEmpty().toSet())
+    }
+    var showSaverAppPicker by remember { mutableStateOf(false) }
+    var saverForceStopDraft by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var saverAppPickerSearch by remember { mutableStateOf("") }
+    var saverAppPickerCategory by remember { mutableStateOf("All") }
     var pendingSaverResizeConfirmation by remember { mutableStateOf<ActiveDisplay?>(null) }
     var dontAskResizeConfirmationAgain by remember { mutableStateOf(false) }
     var autoApproveRestart by remember {
@@ -1473,6 +1498,15 @@ private fun Dashboard(activity: MainActivity) {
                     .onFailure {
                         errorMessage = "Could not update Saver interval for display ${session.displayId}: ${it.message}"
                     }
+            }
+        }
+    }
+
+    fun refreshSaverBackgroundPolicy() {
+        if (ShizukuBridge.displayService == null) return
+        scope.launch {
+            ShizukuBridge.refreshSaverBackgroundPolicy().onFailure {
+                errorMessage = "Could not apply Saver Doze/force-stop settings: ${it.message}"
             }
         }
     }
@@ -3216,6 +3250,69 @@ private fun Dashboard(activity: MainActivity) {
                                         settings.edit().putBoolean("slow_background_checks_in_saver", it).apply()
                                     },
                                 )
+                                SettingToggleRow(
+                                    title = "Enable Doze when Saver is active",
+                                    supporting = "Force Android into Doze while any session is in Saver, including Dim-triggered Saver.",
+                                    checked = enableSaverDoze,
+                                    onCheckedChange = {
+                                        enableSaverDoze = it
+                                        settings.edit().putBoolean("enable_saver_doze", it).apply()
+                                        refreshSaverBackgroundPolicy()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Force-stop apps during Saver",
+                                    supporting = "Off by default. Force-stopped apps stay stopped after Saver ends and are not automatically restarted.",
+                                    checked = forceStopAppsInSaver,
+                                    onCheckedChange = {
+                                        forceStopAppsInSaver = it
+                                        settings.edit().putBoolean("force_stop_apps_in_saver", it).apply()
+                                        refreshSaverBackgroundPolicy()
+                                    },
+                                )
+                                SettingOptionRow(
+                                    title = "App selection mode",
+                                    options = listOf("Blacklist", "Whitelist"),
+                                    selected = if (saverForceStopMode == SaverAppSelectionMode.WHITELIST) {
+                                        "Whitelist"
+                                    } else {
+                                        "Blacklist"
+                                    },
+                                    onSelected = { value ->
+                                        saverForceStopMode = if (value == "Whitelist") {
+                                            SaverAppSelectionMode.WHITELIST
+                                        } else {
+                                            SaverAppSelectionMode.BLACKLIST
+                                        }
+                                        settings.edit()
+                                            .putString(
+                                                "saver_force_stop_mode",
+                                                if (saverForceStopMode == SaverAppSelectionMode.WHITELIST) {
+                                                    "whitelist"
+                                                } else {
+                                                    "blacklist"
+                                                },
+                                            )
+                                            .apply()
+                                        refreshSaverBackgroundPolicy()
+                                    },
+                                )
+                                SettingActionRow(
+                                    title = "Choose apps (${saverForceStopPackages.size} selected)",
+                                    onClick = {
+                                        saverForceStopDraft = saverForceStopPackages.toSet()
+                                        saverAppPickerSearch = ""
+                                        saverAppPickerCategory = "All"
+                                        showSaverAppPicker = true
+                                    },
+                                )
+                                SettingNote(
+                                    if (saverForceStopMode == SaverAppSelectionMode.WHITELIST) {
+                                        "Whitelist mode stops every installed app not selected above, but only when the list is non-empty. Blacklist mode stops only selected apps. System apps are included; PocketScreen and apps hosted in active sessions are always protected."
+                                    } else {
+                                        "Blacklist mode stops only selected apps. An empty selection never force-stops anything. System apps are included; PocketScreen and apps hosted in active sessions are always protected."
+                                    },
+                                )
                                 SettingOptionRow(
                                     title = "Auto-enable Saver after viewer closes",
                                     options = listOf("Off", "5 min", "15 min", "30 min"),
@@ -3678,6 +3775,169 @@ private fun Dashboard(activity: MainActivity) {
                                 SettingNote("Licenses and notices")
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSaverAppPicker) {
+        val activeHostedPackages = sessions.flatMap { session ->
+            session.hostedApps.map { it.packageName }
+        }.toSet()
+        val matchingApps = installedApps.filter { app ->
+            val matchesCategory = when (saverAppPickerCategory) {
+                "User" -> app.category == InstalledAppCategory.USER
+                "System" -> app.category == InstalledAppCategory.SYSTEM
+                "Updated system" -> app.category == InstalledAppCategory.UPDATED_SYSTEM
+                else -> true
+            }
+            matchesCategory && (
+                saverAppPickerSearch.isBlank() ||
+                    app.label.contains(saverAppPickerSearch, ignoreCase = true) ||
+                    app.packageName.contains(saverAppPickerSearch, ignoreCase = true)
+                )
+        }
+        Dialog(
+            onDismissRequest = { showSaverAppPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            androidx.compose.material3.Surface(
+                modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.9f),
+                shape = RoundedCornerShape(AfkRadii.large),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    Modifier.fillMaxSize().padding(AfkSpacing.x3),
+                    verticalArrangement = Arrangement.spacedBy(AfkSpacing.x2),
+                ) {
+                    Text(
+                        if (saverForceStopMode == SaverAppSelectionMode.BLACKLIST) {
+                            "Choose apps to force-stop"
+                        } else {
+                            "Choose apps to keep"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Text(
+                        "Selected: ${saverForceStopDraft.size}. Invert applies only to the currently visible apps.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    AfkSearchField(
+                        value = saverAppPickerSearch,
+                        onValueChange = { saverAppPickerSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Search installed apps",
+                        leadingIcon = { AfkIcon(R.drawable.ic_search, null, size = AfkSizes.chevron) },
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x1),
+                    ) {
+                        listOf("All", "User", "System", "Updated system").forEach { category ->
+                            FilterChip(
+                                selected = saverAppPickerCategory == category,
+                                onClick = { saverAppPickerCategory = category },
+                                label = { Text(category) },
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            saverForceStopDraft = SaverAppPolicyDomain.invertVisibleSelection(
+                                saverForceStopDraft,
+                                matchingApps.mapTo(mutableSetOf()) { it.packageName },
+                            )
+                        },
+                        variant = AfkButtonVariant.TEXT,
+                    ) {
+                        Text("Invert visible selection")
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(AfkSpacing.segmentGap),
+                    ) {
+                        if (installedApps.isEmpty()) {
+                            item { Text("Loading installed apps…") }
+                        } else if (matchingApps.isEmpty()) {
+                            item { Text("No apps match this filter.") }
+                        } else {
+                            InstalledAppCategory.values().forEach { category ->
+                                val categoryApps = matchingApps.filter { it.category == category }
+                                if (categoryApps.isNotEmpty()) {
+                                    item(key = "category-${category.name}") {
+                                        AfkSectionHeader(
+                                            when (category) {
+                                                InstalledAppCategory.USER -> "User apps"
+                                                InstalledAppCategory.SYSTEM -> "System apps"
+                                                InstalledAppCategory.UPDATED_SYSTEM -> "Updated system apps"
+                                            },
+                                        )
+                                    }
+                                    items(categoryApps, key = { it.packageName }) { app ->
+                                        val checked = app.packageName in saverForceStopDraft
+                                        val categoryLabel = when (app.category) {
+                                            InstalledAppCategory.USER -> "User app"
+                                            InstalledAppCategory.SYSTEM -> "System app"
+                                            InstalledAppCategory.UPDATED_SYSTEM -> "Updated system app"
+                                        }
+                                        val hostedLabel = if (app.packageName in activeHostedPackages) {
+                                            " · Running in a session (protected)"
+                                        } else {
+                                            ""
+                                        }
+                                        AfkListRow(
+                                            title = app.label,
+                                            supporting = "$categoryLabel$hostedLabel · ${app.packageName}",
+                                            onClick = {
+                                                saverForceStopDraft = if (checked) {
+                                                    saverForceStopDraft - app.packageName
+                                                } else {
+                                                    saverForceStopDraft + app.packageName
+                                                }
+                                            },
+                                            trailing = {
+                                                Checkbox(
+                                                    checked = checked,
+                                                    onCheckedChange = { selected ->
+                                                        saverForceStopDraft = if (selected) {
+                                                            saverForceStopDraft + app.packageName
+                                                        } else {
+                                                            saverForceStopDraft - app.packageName
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "Force-stopped apps stay stopped after Saver ends. PocketScreen and apps hosted in active sessions are always protected.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
+                            onClick = { showSaverAppPicker = false },
+                            variant = AfkButtonVariant.TEXT,
+                        ) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                saverForceStopPackages = saverForceStopDraft.toSet()
+                                settings.edit()
+                                    .putStringSet("saver_force_stop_packages", saverForceStopPackages)
+                                    .apply()
+                                showSaverAppPicker = false
+                                refreshSaverBackgroundPolicy()
+                            },
+                        ) { Text("Save") }
                     }
                 }
             }

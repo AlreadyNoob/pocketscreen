@@ -712,6 +712,18 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun refreshSaverBackgroundPolicy(): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val service = displayService
+                ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
+            service.refreshSaverBackgroundPolicy()
+            Result.success(Unit)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not refresh Saver background policy", error)
+            Result.failure(error)
+        }
+    }
+
     suspend fun getPerformanceMetrics(displayId: Int): Result<String> = withContext(Dispatchers.IO) {
         try {
             val service = displayService
