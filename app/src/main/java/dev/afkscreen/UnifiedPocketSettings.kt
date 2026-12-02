@@ -41,6 +41,9 @@ object UnifiedPocketSettings {
     fun forceStopAppsInSaver(context: Context): Boolean =
         settings(context).getBoolean("force_stop_apps_in_saver", false)
 
+    fun forceStopBackgroundAppsInSaver(context: Context): Boolean =
+        settings(context).getBoolean("force_stop_background_apps_in_saver", false)
+
     fun saverForceStopPackages(context: Context): Set<String> =
         settings(context).getStringSet("saver_force_stop_packages", emptySet()).orEmpty()
 

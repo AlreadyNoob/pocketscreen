@@ -391,6 +391,9 @@ private fun Dashboard(activity: MainActivity) {
     var forceStopAppsInSaver by remember {
         mutableStateOf(settings.getBoolean("force_stop_apps_in_saver", false))
     }
+    var forceStopBackgroundAppsInSaver by remember {
+        mutableStateOf(settings.getBoolean("force_stop_background_apps_in_saver", false))
+    }
     var saverForceStopMode by remember {
         mutableStateOf(
             if (settings.getString("saver_force_stop_mode", "blacklist") == "whitelist") {
@@ -3262,11 +3265,24 @@ private fun Dashboard(activity: MainActivity) {
                                 )
                                 SettingToggleRow(
                                     title = "Force-stop apps during Saver",
-                                    supporting = "Off by default. Force-stopped apps stay stopped after Saver ends and are not automatically restarted.",
+                                    supporting = "Off by default. Enables the app picker and automatic background-app mode. Force-stopped apps stay stopped after Saver ends.",
                                     checked = forceStopAppsInSaver,
                                     onCheckedChange = {
                                         forceStopAppsInSaver = it
                                         settings.edit().putBoolean("force_stop_apps_in_saver", it).apply()
+                                        refreshSaverBackgroundPolicy()
+                                    },
+                                )
+                                SettingToggleRow(
+                                    title = "Automatically stop background user apps",
+                                    supporting = "Detects background user-app processes every 30 seconds; system apps are only affected by your app-picker selection.",
+                                    checked = forceStopBackgroundAppsInSaver,
+                                    enabled = forceStopAppsInSaver,
+                                    onCheckedChange = {
+                                        forceStopBackgroundAppsInSaver = it
+                                        settings.edit()
+                                            .putBoolean("force_stop_background_apps_in_saver", it)
+                                            .apply()
                                         refreshSaverBackgroundPolicy()
                                     },
                                 )
@@ -3308,9 +3324,9 @@ private fun Dashboard(activity: MainActivity) {
                                 )
                                 SettingNote(
                                     if (saverForceStopMode == SaverAppSelectionMode.WHITELIST) {
-                                        "Whitelist mode stops every installed app not selected above, but only when the list is non-empty. Blacklist mode stops only selected apps. System apps are included; PocketScreen and apps hosted in active sessions are always protected."
+                                        "The picker mode and automatic background mode are additive. Whitelist mode stops every installed app not selected above, but only when the list is non-empty. Blacklist mode stops only selected apps. Automatic mode adds background user apps; system apps are only affected by the picker. PocketScreen, foreground apps, and apps hosted in active sessions are protected."
                                     } else {
-                                        "Blacklist mode stops only selected apps. An empty selection never force-stops anything. System apps are included; PocketScreen and apps hosted in active sessions are always protected."
+                                        "The picker mode and automatic background mode are additive. Blacklist mode stops only selected apps; an empty selection stops nothing unless automatic mode is enabled. Automatic mode adds background user apps; system apps are only affected by the picker. PocketScreen, foreground apps, and apps hosted in active sessions are protected."
                                     },
                                 )
                                 SettingOptionRow(

@@ -70,11 +70,19 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private val identityContext = BackendIdentityContext(this.context)
     private val imageThread = HandlerThread("AFKScreen-ImageDrain").apply { start() }
     private val imageHandler = Handler(imageThread.looper)
+    private val saverPolicyThread = HandlerThread("AFKScreen-SaverPolicy").apply { start() }
+    private val saverPolicyHandler = Handler(saverPolicyThread.looper)
     private val sessions = linkedMapOf<Int, SessionResources>()
     private val diagnosticBuffer = StringBuilder()
     private val saverDozeAddedWhitelist = mutableSetOf<String>()
     private val saverForceStoppedPackages = mutableSetOf<String>()
     private var saverDozeActive = false
+    private val saverPolicyRunnable = Runnable {
+        synchronized(this) {
+            runCatching { syncSaverBackgroundPolicyLocked() }
+                .onFailure { recordDiagnostic("Periodic Saver app policy update failed.", it) }
+        }
+    }
 
     @Volatile
     private var lastError = ""
@@ -499,9 +507,14 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         val saverActive = sessions.values.any { it.saverEnabled }
         val shouldForceDoze = saverActive && UnifiedPocketSettings.enableSaverDoze(context)
         val selectedPackages = UnifiedPocketSettings.saverForceStopPackages(context)
+        val automaticBackgroundStop = UnifiedPocketSettings.forceStopBackgroundAppsInSaver(context)
         val shouldForceStopApps = saverActive &&
             UnifiedPocketSettings.forceStopAppsInSaver(context) &&
-            selectedPackages.isNotEmpty()
+            (selectedPackages.isNotEmpty() || automaticBackgroundStop)
+        saverPolicyHandler.removeCallbacks(saverPolicyRunnable)
+        if (saverActive && shouldForceStopApps) {
+            saverPolicyHandler.postDelayed(saverPolicyRunnable, SAVER_APP_POLICY_INTERVAL_MS)
+        }
         try {
             val protectedPackages = if (shouldForceDoze || shouldForceStopApps) {
                 saverProtectedPackagesLocked()
@@ -551,14 +564,31 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             }
 
             if (shouldForceStopApps) {
-                val installedPackages = context.packageManager.getInstalledApplications(0)
+                val installedApps = context.packageManager.getInstalledApplications(0)
+                val installedPackages = installedApps.mapTo(mutableSetOf()) { it.packageName }
+                val processSnapshot = SaverAppPolicyDomain.runningProcessSnapshot(
+                    runCommand(listOf("dumpsys", "activity", "processes")),
+                    installedPackages,
+                )
+                check(processSnapshot.parsedProcessCount > 0) {
+                    "Android's process list contained no recognizable process states."
+                }
+                val userPackages = installedApps.asSequence()
+                    .filter { it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 }
                     .mapTo(mutableSetOf()) { it.packageName }
+                val effectiveProtectedPackages = protectedPackages + processSnapshot.foregroundPackages
                 val targets = SaverAppPolicyDomain.packagesToForceStop(
                     installedPackages = installedPackages,
                     selectedPackages = selectedPackages,
-                    protectedPackages = protectedPackages,
+                    protectedPackages = effectiveProtectedPackages,
                     mode = UnifiedPocketSettings.saverForceStopMode(context),
+                    automaticPackages = if (automaticBackgroundStop) {
+                        processSnapshot.backgroundPackages.intersect(userPackages)
+                    } else {
+                        emptySet()
+                    },
                 )
+                saverForceStoppedPackages.retainAll(targets)
                 val failures = mutableListOf<String>()
                 (targets - saverForceStoppedPackages).forEach { packageName ->
                     try {
@@ -571,7 +601,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 check(failures.isEmpty()) {
                     "Could not force-stop selected Saver apps: ${failures.joinToString("; ")}."
                 }
-            } else if (!saverActive) {
+            } else {
                 saverForceStoppedPackages.clear()
             }
         } catch (error: Exception) {
@@ -1580,6 +1610,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 releaseDisplay(it.display, it.reader)
             }
             sessions.clear()
+            saverPolicyHandler.removeCallbacks(saverPolicyRunnable)
+            saverPolicyThread.quitSafely()
             runCatching { syncSaverBackgroundPolicyLocked() }
                 .onFailure { recordDiagnostic("Could not exit forced Doze during service shutdown.", it) }
             imageThread.quitSafely()
@@ -1966,6 +1998,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     companion object {
+        private const val SAVER_APP_POLICY_INTERVAL_MS = 30_000L
         private const val ACTIVITY_DUMP_TIMEOUT_SECONDS = 5L
         private const val MAX_ACTIVITY_DUMP_BYTES = 1_000_000
         private const val METRICS_WINDOW_MS = 5_000L
