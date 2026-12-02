@@ -82,6 +82,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private val saverForceStoppedPackages = mutableSetOf<String>()
     private var saverDozeActive = false
     private var physicalDisplayPoweredOff = false
+    private var cachedSystemServerDisplayControl: Class<*>? = null
     private val saverPolicyRunnable = Runnable {
         synchronized(this) {
             runCatching { syncSaverBackgroundPolicyLocked() }
@@ -502,6 +503,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     private fun systemServerDisplayControl(): Class<*> {
+        cachedSystemServerDisplayControl?.let { return it }
         check(
             HiddenApiBypass.addHiddenApiExemptions(
                 "Lcom/android/internal/os/ClassLoaderFactory;",
@@ -509,6 +511,26 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 "Ljava/lang/Runtime;",
             ),
         ) { "HiddenApiBypass rejected Android 14+ display API exemptions." }
+        val className = "com.android.server.display.DisplayControl"
+        val existingClassLoaders = listOfNotNull(
+            ClassLoader.getSystemClassLoader(),
+            Thread.currentThread().contextClassLoader,
+            DisplayUserService::class.java.classLoader,
+        ).distinct()
+        for (existingClassLoader in existingClassLoaders) {
+            val existingClass = try {
+                existingClassLoader.loadClass(className)
+            } catch (_: ClassNotFoundException) {
+                continue
+            }
+            cachedSystemServerDisplayControl = existingClass
+            recordDiagnostic(
+                "Using existing Android system-server DisplayControl class loader " +
+                    "${existingClass.classLoader}.",
+            )
+            return existingClass
+        }
+
         val factory = Class.forName("com.android.internal.os.ClassLoaderFactory")
         val classLoader = HiddenApiBypass.getDeclaredMethod(
             factory,
@@ -531,7 +553,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             true,
             null,
         ) as? ClassLoader ?: throw IllegalStateException("Could not create the system-server class loader.")
-        val displayControl = classLoader.loadClass("com.android.server.display.DisplayControl")
+        val displayControl = classLoader.loadClass(className)
         HiddenApiBypass.getDeclaredMethod(
             Runtime::class.java,
             "loadLibrary0",
@@ -539,6 +561,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             String::class.java,
         ).apply { isAccessible = true }
             .invoke(Runtime.getRuntime(), displayControl, "android_servers")
+        cachedSystemServerDisplayControl = displayControl
         return displayControl
     }
 
