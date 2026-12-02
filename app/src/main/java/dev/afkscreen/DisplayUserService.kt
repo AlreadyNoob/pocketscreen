@@ -14,7 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
-import android.provider.Settings
+import android.util.AtomicFile
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -26,6 +26,8 @@ import android.util.Log
 import androidx.annotation.Keep
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -69,6 +71,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     private val context = context.applicationContext
     private val identityContext = BackendIdentityContext(this.context)
+    private val physicalDisplayRecoveryFile = AtomicFile(File(PHYSICAL_DISPLAY_RECOVERY_PATH))
     private val imageThread = HandlerThread("AFKScreen-ImageDrain").apply { start() }
     private val imageHandler = Handler(imageThread.looper)
     private val saverPolicyThread = HandlerThread("AFKScreen-SaverPolicy").apply { start() }
@@ -97,19 +100,14 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private var inputInjectionMethod: Method? = null
 
     init {
-        val globalRecoveryPending = try {
-            Settings.Global.getInt(
-                this.context.contentResolver,
-                PHYSICAL_DISPLAY_RECOVERY_SETTING,
-                0,
-            ) != 0
+        val legacyRecoveryPending = try {
+            this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
+                .getBoolean(LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
         } catch (error: Exception) {
-            recordDiagnostic("Could not read the physical display recovery setting during startup.", error)
+            recordDiagnostic("Could not read the legacy physical display recovery state.", error)
             false
         }
-        val legacyRecoveryPending = this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
-            .getBoolean(LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
-        physicalDisplayPoweredOff = globalRecoveryPending || legacyRecoveryPending
+        physicalDisplayPoweredOff = readPhysicalDisplayRecoveryState() || legacyRecoveryPending
         if (physicalDisplayPoweredOff) {
             runCatching { setPhysicalDisplayPowerMode(enabled = true) }
                 .onFailure {
@@ -415,13 +413,29 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     }
 
     private fun persistPhysicalDisplayRecoveryState(poweredOff: Boolean) {
-        check(
-            Settings.Global.putInt(
-                identityContext.contentResolver,
-                PHYSICAL_DISPLAY_RECOVERY_SETTING,
-                if (poweredOff) 1 else 0,
-            ),
-        ) { "Android did not persist the physical display recovery setting." }
+        val output = try {
+            physicalDisplayRecoveryFile.startWrite()
+        } catch (error: IOException) {
+            throw IllegalStateException("Could not open the physical display recovery file.", error)
+        }
+        try {
+            output.write(if (poweredOff) 1 else 0)
+            physicalDisplayRecoveryFile.finishWrite(output)
+        } catch (error: IOException) {
+            physicalDisplayRecoveryFile.failWrite(output)
+            throw IllegalStateException("Could not write the physical display recovery file.", error)
+        }
+    }
+
+    private fun readPhysicalDisplayRecoveryState(): Boolean {
+        return try {
+            physicalDisplayRecoveryFile.openRead().use { it.read() == 1 }
+        } catch (_: FileNotFoundException) {
+            false
+        } catch (error: IOException) {
+            recordDiagnostic("Could not read the physical display recovery file.", error)
+            false
+        }
     }
 
     private fun physicalDisplayTokens(surfaceControl: Class<*>): List<android.os.IBinder> {
@@ -2176,7 +2190,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     companion object {
         private const val SAVER_APP_POLICY_INTERVAL_MS = 30_000L
         private const val LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY = "dim_physical_display_power_off_active"
-        private const val PHYSICAL_DISPLAY_RECOVERY_SETTING = "pocketscreen_dim_physical_display_off"
+        private const val PHYSICAL_DISPLAY_RECOVERY_PATH =
+            "/data/local/tmp/com.hiderlab.vd_dim_physical_display_recovery"
         private const val PHYSICAL_DISPLAY_POWER_MODE_OFF = 0
         private const val PHYSICAL_DISPLAY_POWER_MODE_NORMAL = 2
         private const val BUILT_IN_DISPLAY_ID_MAIN = 0
