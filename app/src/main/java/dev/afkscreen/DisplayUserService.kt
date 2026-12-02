@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -96,10 +97,14 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private var inputInjectionMethod: Method? = null
 
     init {
-        physicalDisplayPoweredOff = this.context.getSharedPreferences(
-            "afkscreen_settings",
-            Context.MODE_PRIVATE,
-        ).getBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
+        physicalDisplayPoweredOff =
+            Settings.Global.getInt(
+                this.context.contentResolver,
+                PHYSICAL_DISPLAY_RECOVERY_SETTING,
+                0,
+            ) != 0 ||
+                this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
+                    .getBoolean(LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY, false)
         if (physicalDisplayPoweredOff) {
             runCatching { setPhysicalDisplayPowerMode(enabled = true) }
                 .onFailure {
@@ -369,12 +374,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     override fun setPhysicalDisplayPowerMode(enabled: Boolean) {
         synchronized(this) {
             if (enabled == !physicalDisplayPoweredOff) return
-            val preferences = this.context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
             try {
                 if (!enabled) {
-                    check(preferences.edit().putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, true).commit()) {
-                        "Could not persist physical display recovery state."
-                    }
+                    persistPhysicalDisplayRecoveryState(poweredOff = true)
                 }
                 val surfaceControl = Class.forName("android.view.SurfaceControl")
                 check(
@@ -391,27 +393,30 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                     ).invoke(null, token, powerMode)
                 }
                 physicalDisplayPoweredOff = !enabled
-                check(
-                    preferences.edit()
-                        .putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, physicalDisplayPoweredOff)
-                        .commit(),
-                ) { "Could not persist physical display power state." }
+                if (enabled) persistPhysicalDisplayRecoveryState(poweredOff = false)
                 recordDiagnostic("Physical display power mode set to ${if (enabled) "NORMAL" else "OFF"}.")
             } catch (error: Exception) {
                 val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
-                if (!physicalDisplayPoweredOff) {
-                    preferences.edit().putBoolean(PHYSICAL_DISPLAY_POWER_OFF_KEY, false).apply()
-                }
                 recordDiagnostic(
                     "Could not set physical display power mode to ${if (enabled) "NORMAL" else "OFF"}.",
                     cause,
                 )
                 throw IllegalStateException(
-                    "SurfaceControl display power control is unavailable: ${cause.message}",
+                    "Could not set physical display power mode: ${cause.message}",
                     cause,
                 )
             }
         }
+    }
+
+    private fun persistPhysicalDisplayRecoveryState(poweredOff: Boolean) {
+        check(
+            Settings.Global.putInt(
+                identityContext.contentResolver,
+                PHYSICAL_DISPLAY_RECOVERY_SETTING,
+                if (poweredOff) 1 else 0,
+            ),
+        ) { "Android did not persist the physical display recovery setting." }
     }
 
     private fun physicalDisplayTokens(surfaceControl: Class<*>): List<android.os.IBinder> {
@@ -2165,7 +2170,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     companion object {
         private const val SAVER_APP_POLICY_INTERVAL_MS = 30_000L
-        private const val PHYSICAL_DISPLAY_POWER_OFF_KEY = "dim_physical_display_power_off_active"
+        private const val LEGACY_PHYSICAL_DISPLAY_POWER_OFF_KEY = "dim_physical_display_power_off_active"
+        private const val PHYSICAL_DISPLAY_RECOVERY_SETTING = "pocketscreen_dim_physical_display_off"
         private const val PHYSICAL_DISPLAY_POWER_MODE_OFF = 0
         private const val PHYSICAL_DISPLAY_POWER_MODE_NORMAL = 2
         private const val BUILT_IN_DISPLAY_ID_MAIN = 0
