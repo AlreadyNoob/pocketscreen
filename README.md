@@ -76,7 +76,7 @@ gradle assembleDebug     # Gradle 8.10+, JDK 17
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-GitHub Actions (`.github/workflows/build.yml`) runs lint and unit tests and uploads a debug APK on pushes to `main`/`master` and pull requests. The separate `.github/workflows/release.yml` workflow builds a signed release APK only when manually dispatched from `main`; it verifies the established signing certificate and uploads an artifact without publishing a GitHub Release. Android instrumentation tests are not run in CI.
+GitHub Actions (`.github/workflows/build.yml`) runs lint and unit tests and uploads a debug APK on pushes to `main`/`master` and pull requests. The separate `.github/workflows/release.yml` workflow, manually dispatched from `main`, verifies the established signing certificate and built APK, publishes the replacement GitHub Release, then deletes prior release entries and assets while preserving their tags. Android instrumentation tests are not run in CI.
 
 Versions follow `major.minor.patch` and are worked out from the commit messages since the last release (`.github/scripts/version.sh`):
 

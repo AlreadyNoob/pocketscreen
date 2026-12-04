@@ -11,11 +11,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     if: github.ref == 'refs/heads/main'
     name: Build and verify signed release APK
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      apk_sha256: ${{ steps.package.outputs.sha256 }}
+      source_sha: ${{ github.sha }}
     steps:
       - name: Check out trusted main
         uses: actions/checkout@v4
@@ -29,6 +35,10 @@ jobs:
           set -euo pipefail
           .github/scripts/version.sh | tee version.out
           VERSION="$(grep '^VERSION=' version.out | cut -d= -f2)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version script did not produce a valid semantic version." >&2
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
@@ -109,12 +119,100 @@ jobs:
           fi
 
       - name: Name signed release APK
-        run: cp app/build/outputs/apk/release/app-release.apk "PocketScreen-${{ steps.ver.outputs.version }}-release.apk"
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="PocketScreen-${RELEASE_VERSION}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          sha256="$(sha256sum "$apk" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload signed release APK
+      - name: Upload verified release payload
         uses: actions/upload-artifact@v4
         with:
-          name: pocketscreen-release-apk
-          path: PocketScreen-${{ steps.ver.outputs.version }}-release.apk
+          name: pocketscreen-release-payload
+          path: |
+            PocketScreen-${{ steps.ver.outputs.version }}-release.apk
+            notes.md
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    name: Publish new release and remove older releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release payload
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketscreen-release-payload
+          path: release-payload
+
+      - name: Publish replacement and remove previous releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release version is not a valid semantic version." >&2
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_APK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Build job did not provide a valid APK checksum." >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Build job did not provide a valid source commit." >&2
+            exit 1
+          fi
+
+          tag="v$RELEASE_VERSION"
+          apk_name="PocketScreen-${RELEASE_VERSION}-release.apk"
+          apk="release-payload/$apk_name"
+          actual_sha256="$(sha256sum "$apk" | awk '{print $1}')"
+          if [[ "$actual_sha256" != "$EXPECTED_APK_SHA256" ]]; then
+            echo "Downloaded APK does not match the verified build artifact." >&2
+            exit 1
+          fi
+          if ! git check-ref-format "refs/tags/$tag"; then
+            echo "Release tag is invalid." >&2
+            exit 1
+          fi
+
+          gh release create "$tag" "$apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "PocketScreen $RELEASE_VERSION" \
+            --target "$SOURCE_SHA" \
+            --notes-file release-payload/notes.md
+
+          published_assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if ! grep -Fxq "$apk_name" <<< "$published_assets"; then
+            echo "New release does not contain the verified APK; refusing to remove prior releases." >&2
+            exit 1
+          fi
+
+          old_tags="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
+          while IFS= read -r old_tag; do
+            [[ -n "$old_tag" && "$old_tag" != "$tag" ]] || continue
+            if ! git check-ref-format "refs/tags/$old_tag"; then
+              echo "Found an invalid prior release tag; refusing to continue cleanup." >&2
+              exit 1
+            fi
+            echo "Deleting prior release entry $old_tag; preserving its tag."
+            gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --yes
+          done <<< "$old_tags"
+
+          remaining_tags="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
+          if [[ "$remaining_tags" != "$tag" ]]; then
+            echo "Release cleanup did not leave exactly the new release." >&2
+            exit 1
+          fi
