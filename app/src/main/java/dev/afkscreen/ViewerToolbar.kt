@@ -38,7 +38,7 @@ internal fun ViewerToolbar(
     onScreenshot: () -> Unit,
     onRestart: () -> Unit,
     onStop: () -> Unit,
-    onToggleScreenDimmed: () -> Unit = {},
+    onToggleScreenOff: () -> Unit = {},
     modifier: Modifier = Modifier,
     onHideControls: (() -> Unit)? = null,
     translucent: Boolean = false,
@@ -63,11 +63,11 @@ internal fun ViewerToolbar(
             onToggleFullScreen,
         )
         AfkIconButton(
-            R.drawable.ic_screen_dim,
-            "Dim",
-            onToggleScreenDimmed,
+            R.drawable.ic_screen_off,
+            "Screen-Off",
+            onToggleScreenOff,
         )
-        AfkIconButton(R.drawable.ic_home_dashboard, "PocketScreen home", onReturnHome)
+        AfkIconButton(R.drawable.ic_home_dashboard, "VScreen home", onReturnHome)
         AfkMenuBox(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
@@ -88,10 +88,10 @@ internal fun ViewerToolbar(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Dim") },
+                    text = { Text("Screen-Off") },
                     onClick = {
                         menuOpen = false
-                        onToggleScreenDimmed()
+                        onToggleScreenOff()
                     },
                 )
                 DropdownMenuItem(

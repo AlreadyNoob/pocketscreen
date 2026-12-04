@@ -39,11 +39,11 @@ interface IDisplayService {
     String runPackageManagementCommand(in String[] arguments) = 31;
     void setFrameSamplingEnabled(int displayId, boolean enabled, int maxLongSide) = 32;
     byte[] getLatestFrameSample(int displayId) = 33;
+    void setViewerActive(int displayId, boolean active) = 42;
     long getFrameChangeTimestamp(int displayId) = 34;
-    String executeShellCommand(String command) = 35;
+    String startParkingActivity(int displayId, String launchToken) = 41;
     void setViewerKeyboardEnabled(int displayId, boolean enabled) = 36;
     String getResourceUsage(int displayId) = 37;
-    void setViewerDimmedSaver(int displayId, boolean enabled, int intervalMs) = 38;
     void refreshSaverBackgroundPolicy() = 39;
     void setPhysicalDisplayPowerMode(boolean enabled) = 40;
 }

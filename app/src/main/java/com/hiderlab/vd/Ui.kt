@@ -33,8 +33,17 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
+import dev.afkscreen.AfkElevation
+import dev.afkscreen.AfkLightColors
+import dev.afkscreen.AfkRadii
+import dev.afkscreen.AfkSizes
+import dev.afkscreen.AfkSpacing
+import dev.afkscreen.AppColors
+import dev.afkscreen.AppThemeMode
+import dev.afkscreen.readAppearanceSettings
 
-/** Small theme toolkit (light, dark, Android 12+ system colors) so the screens need no XML or libraries. */
+/** Small native-view theme toolkit backed by VScreen's canonical light and dark tokens. */
 object Ui {
     // Palette: set by applyTheme(). Read these at view-build time, not at class-load time.
     var DARK = true
@@ -42,6 +51,7 @@ object Ui {
     var SURFACE = 0
     var SURFACE2 = 0
     var OUTLINE = 0
+    var OUTLINE_VARIANT = 0
     var TEXT = 0
     var MUTED = 0
     var ACCENT = 0
@@ -51,6 +61,7 @@ object Ui {
     var OK = 0
     var WARN = 0
     var BAD = 0
+    private var STATE_LAYER = 0
     private var DANGER_BG = 0
     private var DANGER_FG = 0
     private var themeKey = ""
@@ -59,8 +70,12 @@ object Ui {
 
     enum class Kind { FILLED, TONAL, TEXT, DANGER, DANGER_TEXT }
 
-    private fun isNight(ctx: Context): Boolean =
-        (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private fun isNight(ctx: Context): Boolean = when (ctx.readAppearanceSettings().mode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM ->
+            (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
 
     /** Picks the light or dark palette from the system setting. */
     fun applyTheme(ctx: Context) {
@@ -68,28 +83,30 @@ object Ui {
         themeKey = key(ctx)
     }
 
-    private fun key(ctx: Context): String = "${isNight(ctx)}"
+    private fun key(ctx: Context): String = "${ctx.readAppearanceSettings().mode}:${isNight(ctx)}"
 
     /** True when the system light/dark setting changed since [applyTheme]. */
     fun themeChanged(ctx: Context): Boolean = key(ctx) != themeKey
 
     private fun setPalette(night: Boolean) {
         DARK = night
-        if (night) {
-            BG = Color.parseColor("#0A0C0F"); SURFACE = Color.parseColor("#12161B"); SURFACE2 = Color.parseColor("#1B2128")
-            OUTLINE = Color.parseColor("#29313A"); TEXT = Color.parseColor("#EEF2F6"); MUTED = Color.parseColor("#8E99A6")
-            ACCENT = Color.parseColor("#5EE6C8"); ON_ACCENT = Color.parseColor("#00251D")
-            ACCENT_CONT = Color.parseColor("#14403A"); ON_ACCENT_CONT = Color.parseColor("#BDF7EA")
-            OK = Color.parseColor("#3DD68C"); WARN = Color.parseColor("#F2B84B"); BAD = Color.parseColor("#FF6B6B")
-            DANGER_BG = Color.parseColor("#3B1B1F"); DANGER_FG = Color.parseColor("#FFB3B0")
-        } else {
-            BG = Color.parseColor("#F5F6F8"); SURFACE = Color.parseColor("#FFFFFF"); SURFACE2 = Color.parseColor("#ECEFF3")
-            OUTLINE = Color.parseColor("#DDE2E8"); TEXT = Color.parseColor("#12171C"); MUTED = Color.parseColor("#596370")
-            ACCENT = Color.parseColor("#0B7D6A"); ON_ACCENT = Color.parseColor("#FFFFFF")
-            ACCENT_CONT = Color.parseColor("#D3F2EA"); ON_ACCENT_CONT = Color.parseColor("#04382F")
-            OK = Color.parseColor("#15803D"); WARN = Color.parseColor("#B45309"); BAD = Color.parseColor("#C62828")
-            DANGER_BG = Color.parseColor("#FCE4E2"); DANGER_FG = Color.parseColor("#B3261E")
-        }
+        BG = if (night) AppColors.background.toArgb() else AfkLightColors.background.toArgb()
+        SURFACE = if (night) AppColors.surface.toArgb() else AfkLightColors.surface.toArgb()
+        SURFACE2 = if (night) AppColors.surfaceContainerHigh.toArgb() else AfkLightColors.surfaceContainerHigh.toArgb()
+        OUTLINE = if (night) AppColors.outline.toArgb() else AfkLightColors.outline.toArgb()
+        OUTLINE_VARIANT = if (night) AppColors.outlineVariant.toArgb() else AfkLightColors.outlineVariant.toArgb()
+        TEXT = if (night) AppColors.text.toArgb() else AfkLightColors.text.toArgb()
+        MUTED = if (night) AppColors.secondaryText.toArgb() else AfkLightColors.secondaryText.toArgb()
+        ACCENT = if (night) AppColors.primary.toArgb() else AfkLightColors.primary.toArgb()
+        ON_ACCENT = if (night) AppColors.onPrimary.toArgb() else AfkLightColors.onPrimary.toArgb()
+        ACCENT_CONT = if (night) AppColors.primaryContainer.toArgb() else AfkLightColors.primaryContainer.toArgb()
+        ON_ACCENT_CONT = if (night) AppColors.onPrimaryContainer.toArgb() else AfkLightColors.onPrimaryContainer.toArgb()
+        OK = if (night) AppColors.success.toArgb() else AfkLightColors.success.toArgb()
+        WARN = if (night) AppColors.warning.toArgb() else AfkLightColors.warning.toArgb()
+        BAD = if (night) AppColors.error.toArgb() else AfkLightColors.error.toArgb()
+        DANGER_BG = if (night) AppColors.errorContainer.toArgb() else AfkLightColors.errorContainer.toArgb()
+        DANGER_FG = if (night) AppColors.onErrorContainer.toArgb() else AfkLightColors.onErrorContainer.toArgb()
+        STATE_LAYER = if (night) AppColors.pressedStateLayer.toArgb() else AfkLightColors.pressedStateLayer.toArgb()
     }
 
     /** Status/navigation bar icons that stay readable on the current background. */
@@ -128,7 +145,7 @@ object Ui {
         return g
     }
 
-    private fun rippleColor(): Int = (TEXT and 0x00FFFFFF) or 0x22000000
+    private fun rippleColor(): Int = STATE_LAYER
 
     fun withRipple(base: Drawable?, radius: Float): Drawable {
         val mask = GradientDrawable()
@@ -164,7 +181,7 @@ object Ui {
     }
 
     /** Hairline used on cards and groups so surfaces read as crisp layers on dark backgrounds. */
-    fun hair(): Int = (OUTLINE and 0x00FFFFFF) or 0xB0000000.toInt()
+    fun hair(): Int = OUTLINE_VARIANT
 
     fun surface(ctx: Context, radius: Int = 20, clickable: Boolean = false): Drawable {
         val r = dpf(ctx, radius.toFloat())
@@ -178,8 +195,8 @@ object Ui {
      */
     fun group(parent: LinearLayout, rows: List<View>, top: Int = 0) {
         val ctx = parent.context
-        val big = dpf(ctx, 20f)
-        val small = dpf(ctx, 6f)
+        val big = dpf(ctx, AfkRadii.card.value)
+        val small = dpf(ctx, AfkRadii.segmentedInner.value)
         for ((i, v) in rows.withIndex()) {
             val t = if (i == 0) big else small
             val b = if (i == rows.size - 1) big else small
@@ -193,7 +210,7 @@ object Ui {
                 pressable(v, 0.985f)
             } else v.background = base
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.topMargin = dp(ctx, if (i == 0) top else 3)
+            lp.topMargin = dp(ctx, if (i == 0) top else AfkSpacing.x1.value.toInt())
             parent.addView(v, lp)
         }
     }
@@ -202,15 +219,15 @@ object Ui {
     fun sectionLabel(ctx: Context, title: String): TextView {
         val t = text(ctx, title.uppercase(), 11.5f, MUTED, bold = true)
         t.letterSpacing = 0.1f
-        t.setPadding(dp(ctx, 6), 0, dp(ctx, 6), 0)
+        t.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0)
         return t
     }
 
     /** Small rounded label, for counts and per-app facts. */
     fun pill(ctx: Context, label: String, fg: Int = MUTED, bg: Int = SURFACE2, sp: Float = 12f): TextView {
         val t = text(ctx, label, sp, fg, bold = true)
-        t.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
-        t.background = shape(bg, dpf(ctx, 12f))
+        t.setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
+        t.background = shape(bg, dpf(ctx, AfkRadii.small.value))
         t.fontFeatureSettings = "tnum"
         return t
     }
@@ -242,8 +259,8 @@ object Ui {
         e.setTextColor(TEXT)
         e.setHintTextColor(MUTED)
         e.textSize = 16f
-        e.setPadding(dp(ctx, 18), dp(ctx, 14), dp(ctx, 18), dp(ctx, 14))
-        val r = dpf(ctx, 14f)
+        e.setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 16))
+        val r = dpf(ctx, AfkRadii.small.value)
         val sl = StateListDrawable()
         sl.addState(intArrayOf(android.R.attr.state_focused), shape(SURFACE2, r, ACCENT, dp(ctx, 2)))
         sl.addState(intArrayOf(), shape(SURFACE2, r, hair(), dp(ctx, 1)))
@@ -273,12 +290,13 @@ object Ui {
         t.letterSpacing = 0.01f
         t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         t.gravity = Gravity.CENTER
-        t.minHeight = dp(ctx, 52)
-        t.setPadding(dp(ctx, 22), 0, dp(ctx, 22), 0)
+        t.minHeight = dp(ctx, AfkSizes.buttonHeight.value.toInt())
+        t.setPadding(dp(ctx, 24), 0, dp(ctx, 24), 0)
         val outlined = kind == Kind.TONAL
         t.background = withRipple(
-            if (outlined) shape(bg, dpf(ctx, 26f), hair(), dp(ctx, 1)) else shape(bg, dpf(ctx, 26f)),
-            dpf(ctx, 26f)
+            if (outlined) shape(bg, dpf(ctx, AfkRadii.small.value), hair(), dp(ctx, 1))
+            else shape(bg, dpf(ctx, AfkRadii.small.value)),
+            dpf(ctx, AfkRadii.small.value)
         )
         t.isClickable = true
         t.isFocusable = true
@@ -290,7 +308,7 @@ object Ui {
     fun card(ctx: Context): LinearLayout {
         val c = LinearLayout(ctx)
         c.orientation = LinearLayout.VERTICAL
-        c.setPadding(dp(ctx, 20), dp(ctx, 18), dp(ctx, 20), dp(ctx, 18))
+        c.setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 16))
         c.background = surface(ctx)
         return c
     }
@@ -299,15 +317,15 @@ object Ui {
         val c = LinearLayout(ctx)
         c.orientation = LinearLayout.HORIZONTAL
         c.gravity = Gravity.CENTER_VERTICAL
-        c.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 14), dp(ctx, 7))
-        c.background = shape(SURFACE, dpf(ctx, 18f), hair(), dp(ctx, 1))
+        c.setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
+        c.background = shape(SURFACE, dpf(ctx, AfkRadii.small.value), hair(), dp(ctx, 1))
         val d = View(ctx)
         val g = GradientDrawable()
         g.setShape(GradientDrawable.OVAL)
         g.setColor(dot)
         d.background = g
         val lp = LinearLayout.LayoutParams(dp(ctx, 8), dp(ctx, 8))
-        lp.rightMargin = dp(ctx, 7)
+        lp.rightMargin = dp(ctx, 8)
         c.addView(d, lp)
         c.addView(text(ctx, label, 12f, TEXT, bold = true))
         return c
@@ -318,17 +336,13 @@ object Ui {
         val f = LinearLayout(ctx)
         f.orientation = LinearLayout.HORIZONTAL
         f.gravity = Gravity.CENTER_VERTICAL
-        f.setPadding(dp(ctx, 20), 0, dp(ctx, 24), 0)
-        f.minimumHeight = dp(ctx, 60)
-        val r = dpf(ctx, 30f)
+        f.setPadding(dp(ctx, 24), 0, dp(ctx, 24), 0)
+        f.minimumHeight = dp(ctx, AfkSizes.fabHeight.value.toInt())
+        val r = dpf(ctx, AfkRadii.medium.value)
         f.background = withRipple(shape(ACCENT, r), r)
         f.isClickable = true
         f.isFocusable = true
-        f.elevation = dpf(ctx, 8f)
-        if (Build.VERSION.SDK_INT >= 28) {
-            f.outlineAmbientShadowColor = ACCENT
-            f.outlineSpotShadowColor = ACCENT
-        }
+        f.elevation = dpf(ctx, AfkElevation.flat.value)
         f.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
                 outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
@@ -339,7 +353,7 @@ object Ui {
         f.addView(ic, LinearLayout.LayoutParams(dp(ctx, 24), dp(ctx, 24)))
         val t = text(ctx, label, 16f, ON_ACCENT, bold = true)
         val tl = LinearLayout.LayoutParams(-2, -2)
-        tl.leftMargin = dp(ctx, 12)
+        tl.leftMargin = dp(ctx, 16)
         f.addView(t, tl)
         f.setOnClickListener { onClick() }
         pressable(f)
@@ -392,9 +406,9 @@ object Ui {
         val box = LinearLayout(a)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(0, dp(a, 8), 0, dp(a, 8))
-        box.background = shape(SURFACE2, dpf(a, 18f), hair(), dp(a, 1))
+        box.background = shape(SURFACE2, dpf(a, AfkRadii.small.value), hair(), dp(a, 1))
         box.clipToOutline = true
-        box.elevation = dpf(a, 12f)
+        box.elevation = dpf(a, AfkElevation.flat.value)
         val pw = PopupWindow(box, dp(a, 264), ViewGroup.LayoutParams.WRAP_CONTENT, true)
         pw.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         pw.isOutsideTouchable = true
@@ -403,8 +417,8 @@ object Ui {
             val t = TextView(a)
             t.text = item.label
             t.gravity = Gravity.CENTER_VERTICAL
-            t.minHeight = dp(a, 52)
-            t.setPadding(dp(a, 20), dp(a, 8), dp(a, 20), dp(a, 8))
+            t.minHeight = dp(a, AfkSizes.buttonHeight.value.toInt())
+            t.setPadding(dp(a, 16), dp(a, 8), dp(a, 16), dp(a, 8))
             if (act == null) {
                 t.textSize = 12f
                 t.setTextColor(MUTED)
@@ -428,7 +442,7 @@ object Ui {
     fun sheet(a: Activity, heightFrac: Float = 0f, build: (LinearLayout, Dialog) -> Unit): Dialog {
         val d = Dialog(a)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val r = dpf(a, 28f)
+        val r = dpf(a, AfkRadii.large.value)
         val body = LinearLayout(a)
         body.orientation = LinearLayout.VERTICAL
         val g = GradientDrawable()
@@ -436,7 +450,7 @@ object Ui {
         g.setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
         g.setStroke(dp(a, 1), hair())
         body.background = g
-        body.setPadding(dp(a, 22), dp(a, 12), dp(a, 22), dp(a, 28))
+        body.setPadding(dp(a, 24), dp(a, 16), dp(a, 24), dp(a, 32))
 
         val handle = View(a)
         handle.background = shape(OUTLINE, dpf(a, 3f))
@@ -640,8 +654,6 @@ class PhoneIcon(ctx: Context, private val landscape: Boolean, private val tint: 
         c.drawRoundRect(RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), r, r, p)
     }
 }
-
-
 /** A Material-style switch: pill track with a thumb that slides and grows when on. */
 class SwitchView(ctx: Context) : View(ctx) {
     var isOn: Boolean = false
@@ -689,35 +701,5 @@ class SwitchView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.color = argb.evaluate(progress, Ui.MUTED, Ui.ON_ACCENT) as Int
         c.drawCircle(cx, h / 2, r, p)
-    }
-}
-
-
-/** The PocketScreen mark: a phone outline holding a smaller "hidden" screen, on a tinted tile. */
-class LogoView(ctx: Context, private val sizeDp: Int = 44) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun onMeasure(wSpec: Int, hSpec: Int) {
-        val s = Ui.dp(context, sizeDp)
-        setMeasuredDimension(s, s)
-    }
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        p.style = Paint.Style.FILL
-        p.color = Ui.ACCENT_CONT
-        c.drawRoundRect(RectF(0f, 0f, w, h), w * 0.3f, w * 0.3f, p)
-        // the real phone, faded
-        p.style = Paint.Style.FILL
-        p.color = (Ui.ACCENT and 0x00FFFFFF) or 0x66000000
-        c.drawRoundRect(RectF(w * 0.30f, h * 0.20f, w * 0.57f, h * 0.66f), w * 0.07f, w * 0.07f, p)
-        // the extra display with a play triangle
-        p.color = Ui.ACCENT
-        c.drawRoundRect(RectF(w * 0.42f, h * 0.44f, w * 0.76f, h * 0.76f), w * 0.07f, w * 0.07f, p)
-        p.color = Ui.ACCENT_CONT
-        c.drawRoundRect(RectF(w * 0.46f, h * 0.49f, w * 0.72f, h * 0.71f), w * 0.03f, w * 0.03f, p)
-        p.color = Ui.ACCENT
-        c.drawCircle(w * 0.59f, h * 0.60f, w * 0.04f, p)
     }
 }

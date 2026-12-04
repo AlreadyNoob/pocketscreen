@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.util.Log
 import androidx.annotation.Keep
+import androidx.annotation.RequiresApi
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -46,9 +47,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         var densityDpi: Int,
         val targetPackage: String?,
         var saverOriginalResolution: DisplayResolution? = null,
+        var viewerActive: Boolean = false,
         var viewerSurface: Surface? = null,
-        var dimmedViewerSurface: Surface? = null,
-        var dimmedSaverEnabled: Boolean = false,
         @Volatile var screenshotWaiter: CompletableFuture<ByteArray>? = null,
         @Volatile var previewEnabled: Boolean = false,
         @Volatile var latestPreviewFrame: ByteArray? = null,
@@ -78,9 +78,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private val saverPolicyHandler = Handler(saverPolicyThread.looper)
     private val sessions = linkedMapOf<Int, SessionResources>()
     private val diagnosticBuffer = StringBuilder()
-    private val saverDozeAddedWhitelist = mutableSetOf<String>()
     private val saverForceStoppedPackages = mutableSetOf<String>()
-    private var saverDozeActive = false
     private var physicalDisplayPoweredOff = false
     private var cachedSystemServerDisplayControl: Class<*>? = null
     private val saverPolicyRunnable = Runnable {
@@ -118,7 +116,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         recordDiagnostic(
             "UserService started; appContextPackage=${this.context.packageName}; " +
                 "backendUid=${identityContext.backendUid}; backendPackage=${identityContext.backendPackageName}; " +
-                "process=${Application.getProcessName()}",
+            "process=${processNameForDiagnostics()}",
         )
     }
 
@@ -153,7 +151,9 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     override fun setDisplayPreviewEnabled(displayId: Int, enabled: Boolean) {
         synchronized(this) {
             val session = sessions[displayId]
-                ?: throw IllegalStateException("Cannot update preview: display $displayId is not active.")
+                ?: if (!enabled) return else {
+                    throw IllegalStateException("Cannot update preview: display $displayId is not active.")
+                }
             check(!enabled || !session.saverEnabled) {
                 "Live preview is unavailable while Saver is enabled."
             }
@@ -193,21 +193,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             if (enabled) {
                 val original = session.saverOriginalResolution
                     ?: DisplayResolution(session.width, session.height, session.densityDpi)
-                val incompatiblePackages = UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
-                val target = if (
-                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
-                    session.viewerSurface?.isValid != true &&
-                    session.targetPackage?.let { it !in incompatiblePackages } != false
-                ) {
-                    SaverDomain.scaledResolution(
-                        original.width,
-                        original.height,
-                        original.densityDpi,
-                        UnifiedPocketSettings.saverResolutionScale(context),
-                    )
-                } else {
-                    original
-                }
+                val target = saverTargetResolution(session, original)
                 resizeDisplayLocked(session, target)
                 session.saverOriginalResolution = original
                 session.saverEnabled = true
@@ -228,103 +214,38 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         }
     }
 
-    override fun setViewerDimmedSaver(displayId: Int, enabled: Boolean, intervalMs: Int) {
-        require(!enabled || intervalMs in SAVER_OUTPUT_INTERVALS_MS) {
-            "Saver output interval must be 500, 1000, 2000, or 5000 milliseconds."
-        }
+    override fun setViewerActive(displayId: Int, active: Boolean) {
         synchronized(this) {
             val session = sessions[displayId]
-                ?: throw IllegalStateException("Cannot configure dimmed Saver: display $displayId is not active.")
-            if (enabled == session.dimmedSaverEnabled) return
-            if (enabled) {
-                val original = session.saverOriginalResolution
-                    ?: DisplayResolution(session.width, session.height, session.densityDpi)
-                val previousResolution = DisplayResolution(session.width, session.height, session.densityDpi)
-                val previousOriginalResolution = session.saverOriginalResolution
-                val previousSaverEnabled = session.saverEnabled
-                val previousIntervalMs = session.outputIntervalMs
-                val viewerSurface = session.viewerSurface?.takeIf { it.isValid }
-                    ?: session.dimmedViewerSurface?.takeIf { it.isValid }
-                val target = if (
-                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
-                    session.targetPackage?.let {
-                        it !in UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
-                    } != false
-                ) {
-                    SaverDomain.scaledResolution(
-                        original.width,
-                        original.height,
-                        original.densityDpi,
-                        UnifiedPocketSettings.saverResolutionScale(context),
-                    )
-                } else {
-                    original
+                ?: if (!active) return else {
+                    throw IllegalStateException("Cannot update viewer state: display $displayId is not active.")
                 }
-                try {
-                    session.dimmedViewerSurface = viewerSurface
-                    session.viewerSurface = null
-                    session.display.setSurface(session.reader.surface)
-                    session.saverOriginalResolution = original
-                    session.saverEnabled = true
-                    session.outputIntervalMs = intervalMs
-                    session.previewEnabled = false
-                    resizeDisplayLocked(session, target)
-                    session.dimmedSaverEnabled = true
-                    applyOutputPacingLocked(session)
-                } catch (error: Exception) {
-                    session.dimmedSaverEnabled = false
-                    session.viewerSurface = viewerSurface
-                    session.dimmedViewerSurface = null
-                    session.saverOriginalResolution = previousOriginalResolution
-                    session.saverEnabled = previousSaverEnabled
-                    session.outputIntervalMs = previousIntervalMs
-                    runCatching {
-                        resizeDisplayLocked(session, previousResolution)
-                        session.display.setSurface(viewerSurface ?: session.reader.surface)
-                        applyOutputPacingLocked(session)
-                    }.onFailure { rollbackError ->
-                        recordDiagnostic("Could not roll back dimmed Saver for display $displayId.", rollbackError)
-                    }
-                    throw IllegalStateException("Could not enable dimmed Saver for display $displayId.", error)
-                }
-            } else {
-                val original = session.saverOriginalResolution
-                    ?: DisplayResolution(session.width, session.height, session.densityDpi)
-                val dimmedResolution = DisplayResolution(session.width, session.height, session.densityDpi)
-                val viewerSurface = session.dimmedViewerSurface?.takeIf { it.isValid }
-                try {
-                    session.viewerSurface = null
-                    resizeDisplayLocked(session, original)
-                    if (viewerSurface != null) {
-                        session.display.setSurface(viewerSurface)
-                        session.viewerSurface = viewerSurface
-                    }
-                    session.saverEnabled = false
-                    session.saverOriginalResolution = null
-                    session.dimmedSaverEnabled = false
-                    session.dimmedViewerSurface = null
-                    applyOutputPacingLocked(session)
-                } catch (error: Exception) {
-                    if (session.viewerSurface == null) {
-                        runCatching { resizeDisplayLocked(session, dimmedResolution) }
-                            .onFailure { rollbackError ->
-                                recordDiagnostic(
-                                    "Could not restore dimmed Saver after disable failed for display $displayId.",
-                                    rollbackError,
-                                )
-                            }
-                    }
-                    throw IllegalStateException("Could not disable dimmed Saver for display $displayId.", error)
+            if (session.viewerActive == active) return
+            session.viewerActive = active
+            if (session.saverEnabled) {
+                session.saverOriginalResolution?.let { original ->
+                    resizeDisplayLocked(session, saverTargetResolution(session, original))
                 }
             }
-            syncSaverBackgroundPolicyLocked()
-            recordDiagnostic(
-                "Dimmed Saver ${if (enabled) "enabled" else "disabled"}; displayId=$displayId; " +
-                    "size=${session.width}x${session.height} @ ${session.densityDpi} dpi; " +
-                    "viewerSurfaceAttached=${session.viewerSurface != null}.",
-            )
+            applyOutputPacingLocked(session)
+            recordDiagnostic("Viewer ${if (active) "active" else "inactive"}; displayId=$displayId.")
         }
     }
+
+    private fun saverTargetResolution(
+        session: SessionResources,
+        original: DisplayResolution,
+    ): DisplayResolution = SaverDomain.saverResolution(
+        original = original,
+        reduceResolution = UnifiedPocketSettings.reduceResolutionInSaver(context),
+        viewerVisible = session.viewerActive,
+        returnToNormalInViewer = context.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
+            .getBoolean("return_to_normal_in_viewer", true),
+        packageIncompatible = session.targetPackage?.let {
+            it in UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
+        } ?: false,
+        scalePercent = UnifiedPocketSettings.saverResolutionScale(context),
+    )
 
     override fun getPerformanceMetrics(displayId: Int): String {
         val snapshot = synchronized(this) {
@@ -384,12 +305,12 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
                 }
                 val surfaceControl = Class.forName("android.view.SurfaceControl")
                 check(
-                    HiddenApiBypass.addHiddenApiExemptions("Landroid/view/SurfaceControl;"),
+                    addHiddenApiExemptionsCompat("Landroid/view/SurfaceControl;"),
                 ) { "HiddenApiBypass rejected the SurfaceControl exemption." }
                 val displayTokens = physicalDisplayTokens(surfaceControl)
                 val powerMode = if (enabled) PHYSICAL_DISPLAY_POWER_MODE_NORMAL else PHYSICAL_DISPLAY_POWER_MODE_OFF
                 displayTokens.forEach { token ->
-                    HiddenApiBypass.getDeclaredMethod(
+                    getDeclaredMethodCompat(
                         surfaceControl,
                         "setDisplayPowerMode",
                         android.os.IBinder::class.java,
@@ -443,17 +364,17 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         val honorAndroid14 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             Build.BRAND.equals("honor", ignoreCase = true) &&
             runCatching {
-                HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken")
+                getDeclaredMethodCompat(surfaceControl, "getInternalDisplayToken")
             }.isSuccess
         if (honorAndroid14) {
-            val token = HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
+            val token = getDeclaredMethodCompat(surfaceControl, "getInternalDisplayToken").invoke(null)
             return listOf(
                 token as? android.os.IBinder
                     ?: throw IllegalStateException("Android did not provide an internal display token."),
             )
         }
         val surfaceControlIdsMethod = runCatching {
-            HiddenApiBypass.getDeclaredMethod(surfaceControl, "getPhysicalDisplayIds")
+            getDeclaredMethodCompat(surfaceControl, "getPhysicalDisplayIds")
         }.getOrNull()
         if (surfaceControlIdsMethod == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             return listOf(internalDisplayToken(surfaceControl))
@@ -464,7 +385,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             null
         }
         val idsClass = displayControl ?: surfaceControl
-        val idsMethod = surfaceControlIdsMethod ?: HiddenApiBypass.getDeclaredMethod(
+        val idsMethod = surfaceControlIdsMethod ?: getDeclaredMethodCompat(
             idsClass,
             "getPhysicalDisplayIds",
         )
@@ -472,7 +393,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             ?: throw IllegalStateException("Android did not return physical display IDs.")
         if (physicalIds.isNotEmpty()) {
             return physicalIds.map { physicalId ->
-                val token = HiddenApiBypass.getDeclaredMethod(
+                val token = getDeclaredMethodCompat(
                     idsClass,
                     "getPhysicalDisplayToken",
                     Long::class.javaPrimitiveType,
@@ -490,13 +411,13 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     private fun internalDisplayToken(surfaceControl: Class<*>): android.os.IBinder {
         val token = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            HiddenApiBypass.getDeclaredMethod(
+            getDeclaredMethodCompat(
                 surfaceControl,
                 "getBuiltInDisplay",
                 Int::class.javaPrimitiveType,
             ).invoke(null, BUILT_IN_DISPLAY_ID_MAIN)
         } else {
-            HiddenApiBypass.getDeclaredMethod(surfaceControl, "getInternalDisplayToken").invoke(null)
+            getDeclaredMethodCompat(surfaceControl, "getInternalDisplayToken").invoke(null)
         }
         return token as? android.os.IBinder
             ?: throw IllegalStateException("Android did not provide an internal display token.")
@@ -505,7 +426,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private fun systemServerDisplayControl(): Class<*> {
         cachedSystemServerDisplayControl?.let { return it }
         check(
-            HiddenApiBypass.addHiddenApiExemptions(
+            addHiddenApiExemptionsCompat(
                 "Lcom/android/internal/os/ClassLoaderFactory;",
                 "Lcom/android/server/display/DisplayControl;",
                 "Ljava/lang/Runtime;",
@@ -532,7 +453,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         }
 
         val factory = Class.forName("com.android.internal.os.ClassLoaderFactory")
-        val classLoader = HiddenApiBypass.getDeclaredMethod(
+        val classLoader = getDeclaredMethodCompat(
             factory,
             "createClassLoader",
             String::class.java,
@@ -554,7 +475,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             null,
         ) as? ClassLoader ?: throw IllegalStateException("Could not create the system-server class loader.")
         val displayControl = classLoader.loadClass(className)
-        HiddenApiBypass.getDeclaredMethod(
+        getDeclaredMethodCompat(
             Runtime::class.java,
             "loadLibrary0",
             Class::class.java,
@@ -707,15 +628,15 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         session.outputDrainRunnable?.let(imageHandler::removeCallbacks)
         session.outputDrainRunnable = null
         val viewerAttached = session.viewerSurface?.isValid == true
-        val shouldPace = session.saverEnabled && !viewerAttached
-        val shouldListen = !session.saverEnabled && !viewerAttached
+        val viewerActive = session.viewerActive
+        val shouldPace = session.saverEnabled && !viewerAttached && !viewerActive
+        val shouldListen = !session.saverEnabled && !viewerAttached && !viewerActive
         reader.setOnImageAvailableListener(if (shouldListen) ::drainImages else null, if (shouldListen) imageHandler else null)
         if (shouldPace) scheduleOutputDrainLocked(session)
     }
 
     private fun syncSaverBackgroundPolicyLocked() {
         val saverActive = sessions.values.any { it.saverEnabled }
-        val shouldForceDoze = saverActive && UnifiedPocketSettings.enableSaverDoze(context)
         val selectedPackages = UnifiedPocketSettings.saverForceStopPackages(context)
         val automaticBackgroundStop = UnifiedPocketSettings.forceStopBackgroundAppsInSaver(context)
         val shouldForceStopApps = saverActive &&
@@ -726,53 +647,11 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             saverPolicyHandler.postDelayed(saverPolicyRunnable, SAVER_APP_POLICY_INTERVAL_MS)
         }
         try {
-            val protectedPackages = if (shouldForceDoze || shouldForceStopApps) {
+            val protectedPackages = if (shouldForceStopApps) {
                 saverProtectedPackagesLocked()
             } else {
                 setOf(context.packageName)
             }
-            if (shouldForceDoze) {
-                val whitelist = runCommand(listOf("cmd", "deviceidle", "whitelist"))
-                val additions = protectedPackages.filterNot {
-                    BackgroundProtectionDomain.isPackageWhitelisted(whitelist, it)
-                }
-                try {
-                    additions.forEach { packageName ->
-                        runCommand(listOf("cmd", "deviceidle", "whitelist", "+$packageName"))
-                        saverDozeAddedWhitelist += packageName
-                    }
-                    if (!saverDozeActive) runCommand(listOf("cmd", "deviceidle", "force-idle"))
-                    saverDozeActive = true
-                } catch (error: Exception) {
-                    if (!saverDozeActive) {
-                        additions.filter { it in saverDozeAddedWhitelist }.forEach { packageName ->
-                            runCatching {
-                                runCommand(listOf("cmd", "deviceidle", "whitelist", "-$packageName"))
-                                saverDozeAddedWhitelist -= packageName
-                            }.onFailure {
-                                recordDiagnostic("Could not roll back Doze whitelist for $packageName.", it)
-                            }
-                        }
-                    }
-                    throw error
-                }
-            } else if (saverDozeActive || saverDozeAddedWhitelist.isNotEmpty()) {
-                if (saverDozeActive) {
-                    runCommand(listOf("cmd", "deviceidle", "unforce"))
-                    saverDozeActive = false
-                }
-                saverDozeAddedWhitelist.toList().forEach { packageName ->
-                    val currentlyWhitelisted = BackgroundProtectionDomain.isPackageWhitelisted(
-                        runCommand(listOf("cmd", "deviceidle", "whitelist")),
-                        packageName,
-                    )
-                    if (currentlyWhitelisted) {
-                        runCommand(listOf("cmd", "deviceidle", "whitelist", "-$packageName"))
-                    }
-                    saverDozeAddedWhitelist -= packageName
-                }
-            }
-
             if (shouldForceStopApps) {
                 val installedApps = context.packageManager.getInstalledApplications(0)
                 val installedPackages = installedApps.mapTo(mutableSetOf()) { it.packageName }
@@ -820,7 +699,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             throw IllegalStateException(lastError, error)
         }
         recordDiagnostic(
-            "Saver background policy synced; saverActive=$saverActive; forcedDoze=$saverDozeActive; " +
+            "Saver background policy synced; saverActive=$saverActive; deviceWideDozeMutation=false; " +
                 "forceStopped=${saverForceStoppedPackages.size}.",
         )
     }
@@ -1015,11 +894,11 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
         appendLine("Manufacturer/display: ${Build.MANUFACTURER} / ${Build.DISPLAY}")
         appendLine("Backend uid: ${identityContext.backendUid}")
-        appendLine("Backend process: ${Application.getProcessName()}")
+        appendLine("Backend process: ${processNameForDiagnostics()}")
         appendLine("App context package: ${context.packageName}")
         appendLine("Identity context package: ${identityContext.packageName}")
         appendLine("Identity context opPackageName: ${identityContext.opPackageName}")
-        appendLine("Identity attribution uid/package: ${identityContext.attributionSource.uid}/${identityContext.attributionSource.packageName}")
+        appendLine("Identity attribution uid/package: ${identityContext.attributionSummary()}")
         appendLine("AOSP package argument source: Context.getPackageName()")
     }
 
@@ -1079,16 +958,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             requireNotNull(surface) { "Cannot attach viewer: Surface is null." }
             check(surface.isValid) { "Cannot attach viewer: Surface is invalid." }
             try {
-                if (session.dimmedSaverEnabled) {
-                    session.dimmedViewerSurface = surface
-                    session.display.setSurface(session.reader.surface)
-                    applyOutputPacingLocked(session)
-                    recordDiagnostic("Viewer Surface retained but Saver output kept active; displayId=$displayId.")
-                    return
-                }
                 session.display.setSurface(surface)
                 session.viewerSurface = surface
-                session.saverOriginalResolution?.let { resizeDisplayLocked(session, it) }
                 applyOutputPacingLocked(session)
                 recordDiagnostic("Viewer Surface attached; displayId=$displayId.")
             } catch (error: Exception) {
@@ -1103,38 +974,8 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         synchronized(this) {
             val session = sessions[displayId] ?: return
             try {
-                if (session.dimmedSaverEnabled) {
-                    session.viewerSurface = null
-                    session.dimmedViewerSurface = null
-                    val original = session.saverOriginalResolution
-                    if (original != null) resizeDisplayLocked(session, original)
-                    session.saverOriginalResolution = null
-                    session.saverEnabled = false
-                    session.dimmedSaverEnabled = false
-                    session.display.setSurface(session.reader.surface)
-                    applyOutputPacingLocked(session)
-                    recordDiagnostic("Dimmed Saver disabled as viewer detached; displayId=$displayId.")
-                }
                 session.viewerSurface = null
-                val normalResolution = session.saverOriginalResolution
-                if (session.saverEnabled && normalResolution != null &&
-                    UnifiedPocketSettings.reduceResolutionInSaver(context) &&
-                    session.targetPackage?.let {
-                        it !in UnifiedPocketSettings.saverResizeIncompatiblePackages(context)
-                    } != false
-                ) {
-                    resizeDisplayLocked(
-                        session,
-                        SaverDomain.scaledResolution(
-                            normalResolution.width,
-                            normalResolution.height,
-                            normalResolution.densityDpi,
-                            UnifiedPocketSettings.saverResolutionScale(context),
-                        ),
-                    )
-                } else {
-                    session.display.setSurface(session.reader.surface)
-                }
+                session.display.setSurface(session.reader.surface)
                 applyOutputPacingLocked(session)
                 syncSaverBackgroundPolicyLocked()
                 recordDiagnostic("Viewer Surface detached; persistent ImageReader restored; displayId=$displayId.")
@@ -1384,13 +1225,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
 
     override fun runPackageManagementCommand(arguments: Array<out String>?): String {
         val args = arguments?.toList() ?: throw IllegalArgumentException("Package-management arguments are missing.")
-        require(args.size in 3..6) { "Unsupported package-management command." }
-        val packageName = args.firstOrNull { it.contains('.') && !it.startsWith("-") }
-            ?.removePrefix("+")
-            ?.removePrefix("-")
-        require(packageName == null || LaunchLinkDomain.validatePackageName(packageName)) {
-            "Invalid package name in package-management command."
-        }
+        require(args.size in 2..10) { "Unsupported package-management command." }
         val allowed = when {
             args == listOf("cmd", "deviceidle", "whitelist") -> true
             args.size == 4 &&
@@ -1409,6 +1244,26 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             args.size == 4 && args.take(2) == listOf("am", "set-standby-bucket") &&
                 LaunchLinkDomain.validatePackageName(args[2]) &&
                 args[3] in setOf("active", "working_set", "frequent", "rare", "restricted", "never") -> true
+            args == listOf("cmd", "game") -> true
+            args.size == 10 && args.take(4) == listOf("cmd", "game", "set", "--mode") &&
+                args[4] in setOf("standard", "performance", "battery") &&
+                args[5] == "--downscale" &&
+                args[6].toFloatOrNull()?.let { it in ResourceSaverDomain.downscaleValues } == true &&
+                args[7] == "--fps" &&
+                args[8].toIntOrNull()?.let { it in ResourceSaverDomain.fpsValues } == true &&
+                LaunchLinkDomain.validatePackageName(args[9]) -> true
+            args.size == 5 && args.take(3) == listOf("cmd", "game", "mode") &&
+                args[3] in setOf("standard", "performance", "battery") &&
+                LaunchLinkDomain.validatePackageName(args[4]) -> true
+            args.size == 4 && args.take(3) == listOf("cmd", "game", "list-configs") &&
+                LaunchLinkDomain.validatePackageName(args[3]) -> true
+            args.size == 4 && args.take(3) == listOf("cmd", "game", "reset") &&
+                LaunchLinkDomain.validatePackageName(args[3]) -> true
+            args == listOf("dumpsys", "game") -> true
+            args.size == 5 && args.take(4) == listOf("cmd", "activity", "compact", "full") &&
+                LaunchLinkDomain.validatePackageName(args[4]) -> true
+            args.size == 4 && args.take(3) == listOf("am", "compact", "full") &&
+                LaunchLinkDomain.validatePackageName(args[3]) -> true
             else -> false
         }
         require(allowed) { "Package-management command is not allow-listed." }
@@ -1419,7 +1274,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private fun activityTaskManagerService(): Any {
         val serviceClass = Class.forName("android.app.ActivityTaskManager")
         check(
-            HiddenApiBypass.addHiddenApiExemptions(
+            addHiddenApiExemptionsCompat(
                 "Landroid/app/ActivityTaskManager;",
                 "Landroid/app/IActivityTaskManager;",
                 "Landroid/app/ActivityManager\$RunningTaskInfo;",
@@ -1495,17 +1350,39 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         }
     }
 
-    override fun executeShellCommand(command: String): String = try {
-        val process = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        if (!process.waitFor(30, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            "Command timed out"
-        } else {
-            output
+    override fun startParkingActivity(displayId: Int, launchToken: String?): String {
+        require(displayId >= 0) { "Invalid display ID: $displayId." }
+        require(launchToken?.matches(Regex("[a-f0-9]{48}")) == true) {
+            "Invalid parking activity launch token."
         }
-    } catch (error: Exception) {
-        "Command failed: ${error.message}"
+        val command = listOf(
+            "am",
+            "start",
+            "--display",
+            displayId.toString(),
+            "-f",
+            "269484032",
+            "-n",
+            "${context.packageName}/com.hiderlab.vd.ParkActivity",
+            "--ei",
+            "dev.afkscreen.extra.PARK_DISPLAY_ID",
+            displayId.toString(),
+            "--es",
+            "dev.afkscreen.extra.PARK_TOKEN",
+            launchToken,
+        )
+        recordDiagnostic("Starting VScreen parking activity on display $displayId.")
+        return try {
+            ShellCommandRunner().run(command).also {
+                recordDiagnostic("Parking activity started on display $displayId; output=${it.take(500)}")
+            }
+        } catch (error: Exception) {
+            recordDiagnostic("Could not start parking activity on display $displayId.", error)
+            throw IllegalStateException(
+                "Could not start parking activity on display $displayId: ${error.message}",
+                error,
+            )
+        }
     }
 
     private fun readProcessStats(packageName: String): Pair<Int?, Double?> {
@@ -1667,6 +1544,11 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         require(framesPerSecond == 30 || framesPerSecond == 60) {
             "Viewer frame-rate cap must be 30 or 60 fps."
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            val error = UnsupportedOperationException("Viewer frame-rate hints require Android 11 or later.")
+            recordDiagnostic("Viewer frame-rate hint is unsupported on this Android version.", error)
+            throw error
+        }
         val surface = synchronized(this) {
             sessions[displayId]?.viewerSurface
                 ?: throw IllegalStateException("Viewer Surface is not attached to display $displayId.")
@@ -1728,11 +1610,11 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             )
                 try {
                 check(
-                    HiddenApiBypass.addHiddenApiExemptions(
+                    addHiddenApiExemptionsCompat(
                         "Landroid/view/InputEvent;",
                     ),
                 ) { "HiddenApiBypass rejected the InputEvent exemption." }
-                    HiddenApiBypass.getDeclaredMethod(
+                    getDeclaredMethodCompat(
                     InputEvent::class.java,
                     "setDisplayId",
                     Int::class.javaPrimitiveType,
@@ -1776,12 +1658,12 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             )
             try {
                 check(
-                    HiddenApiBypass.addHiddenApiExemptions(
+                    addHiddenApiExemptionsCompat(
                         "Landroid/hardware/input/InputManager;",
                     ),
                 ) { "HiddenApiBypass rejected the InputManager exemption." }
                 val method = inputInjectionMethod ?: synchronized(this) {
-                    inputInjectionMethod ?: HiddenApiBypass.getDeclaredMethod(
+                    inputInjectionMethod ?: getDeclaredMethodCompat(
                         InputManager::class.java,
                         "injectInputEvent",
                         InputEvent::class.java,
@@ -1854,13 +1736,13 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
             }
 
             return try {
-                val exempted = HiddenApiBypass.addHiddenApiExemptions(
+                val exempted = addHiddenApiExemptionsCompat(
                     "Landroid/hardware/display/DisplayManager;",
                 )
                 if (!exempted) {
                     throw IllegalStateException("HiddenApiBypass rejected the DisplayManager exemption.")
                 }
-                val manager = HiddenApiBypass.getDeclaredConstructor(
+                val manager = getDeclaredConstructorCompat(
                     DisplayManager::class.java,
                     Context::class.java,
                 ).newInstance(identityContext) as DisplayManager
@@ -1954,13 +1836,65 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
     private fun logCreateAttempt(label: String, reader: ImageReader, densityDpi: Int, flags: Int) {
         val details = "createVirtualDisplay attempt=$label; sdk=${Build.VERSION.SDK_INT}; " +
             "manufacturer=${Build.MANUFACTURER}; buildDisplay=${Build.DISPLAY}; uid=${Process.myUid()}; " +
-            "process=${Application.getProcessName()}; appContextPackage=${context.packageName}; " +
+            "process=${processNameForDiagnostics()}; appContextPackage=${context.packageName}; " +
             "packageName=${identityContext.packageName}; opPackageName=${identityContext.opPackageName}; " +
-            "attributionUid=${identityContext.attributionSource.uid}; " +
-            "attributionPackage=${identityContext.attributionSource.packageName}; " +
+            "attribution=${identityContext.attributionSummary()}; " +
             "flags=0x${flags.toString(16)}; width=${reader.width}; height=${reader.height}; dpi=$densityDpi"
         recordDiagnostic(details)
     }
+
+    private fun processNameForDiagnostics(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            "unavailable on API ${Build.VERSION.SDK_INT}"
+        }
+
+    private fun addHiddenApiExemptionsCompat(vararg signatures: String): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            addHiddenApiExemptions(signatures)
+        } else {
+            true
+        }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun addHiddenApiExemptions(signatures: Array<out String>): Boolean =
+        HiddenApiBypass.addHiddenApiExemptions(*signatures)
+
+    private fun getDeclaredMethodCompat(
+        declaringClass: Class<*>,
+        name: String,
+        vararg parameterTypes: Class<*>?,
+    ): Method =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getDeclaredMethodWithBypass(declaringClass, name, parameterTypes)
+        } else {
+            declaringClass.getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
+        }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun getDeclaredMethodWithBypass(
+        declaringClass: Class<*>,
+        name: String,
+        parameterTypes: Array<out Class<*>?>,
+    ): Method = HiddenApiBypass.getDeclaredMethod(declaringClass, name, *parameterTypes)
+
+    private fun getDeclaredConstructorCompat(
+        declaringClass: Class<*>,
+        vararg parameterTypes: Class<*>?,
+    ): java.lang.reflect.Constructor<*> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getDeclaredConstructorWithBypass(declaringClass, parameterTypes)
+        } else {
+            declaringClass.getDeclaredConstructor(*parameterTypes).apply { isAccessible = true }
+        }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun getDeclaredConstructorWithBypass(
+        declaringClass: Class<*>,
+        parameterTypes: Array<out Class<*>?>,
+    ): java.lang.reflect.Constructor<*> =
+        HiddenApiBypass.getDeclaredConstructor(declaringClass, *parameterTypes)
 
     private fun readOptionalFlag(name: String): FlagValue {
         try {
@@ -1970,7 +1904,7 @@ class DisplayUserService @Keep constructor(context: Context) : IDisplayService.S
         } catch (error: Exception) {
             recordDiagnostic("Regular reflection could not read optional flag $name; attempting scoped bypass.", error)
             return try {
-                val exempted = HiddenApiBypass.addHiddenApiExemptions(
+                val exempted = addHiddenApiExemptionsCompat(
                     "Landroid/hardware/display/DisplayManager;",
                 )
                 if (!exempted) throw IllegalStateException("HiddenApiBypass rejected the DisplayManager exemption.")

@@ -22,6 +22,9 @@ object SaverDomain {
         else -> SaverSessionMode.SAVER
     }
 
+    fun shouldManuallyDisableGuardSaver(requestedEnabled: Boolean, guardSaverEnabled: Boolean): Boolean =
+        !requestedEnabled && guardSaverEnabled
+
     fun safetyCheckDelaysMs(resolutionChanged: Boolean): List<Long> =
         if (resolutionChanged) listOf(15_000L) else listOf(5_000L, 5_000L)
 
@@ -48,6 +51,23 @@ object SaverDomain {
         val scaledHeight = evenDimension((height * scale).roundToInt())
         val scaledDensity = (densityDpi * scale).roundToInt().coerceIn(120, 640)
         return DisplayResolution(scaledWidth, scaledHeight, scaledDensity)
+    }
+
+    fun saverResolution(
+        original: DisplayResolution,
+        reduceResolution: Boolean,
+        viewerVisible: Boolean,
+        returnToNormalInViewer: Boolean,
+        packageIncompatible: Boolean,
+        scalePercent: Int,
+    ): DisplayResolution = if (
+        reduceResolution &&
+        !(viewerVisible && returnToNormalInViewer) &&
+        !packageIncompatible
+    ) {
+        scaledResolution(original.width, original.height, original.densityDpi, scalePercent)
+    } else {
+        original
     }
 
     fun resizedPackages(

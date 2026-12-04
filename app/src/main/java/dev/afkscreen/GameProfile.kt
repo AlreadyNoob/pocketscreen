@@ -66,6 +66,7 @@ data class GameProfile(
     val reliabilityBoost: Boolean = true,
     val frozenCheckMinutes: Int = 0,
     val snapshotIntervalMinutes: Int = 0,
+    val resourceSaver: ResourceSaverSettings = ResourceSaverSettings(),
     val autoRestoreAfterReboot: Boolean = false,
     val schedule: GameSchedule = GameSchedule(),
     val guards: GameGuardSettings = GameGuardSettings(),
@@ -92,6 +93,13 @@ object GameProfileCodec {
             .put("reliabilityBoost", profile.reliabilityBoost)
             .put("frozenCheckMinutes", profile.frozenCheckMinutes)
             .put("snapshotIntervalMinutes", profile.snapshotIntervalMinutes)
+            .put("resourceSaver", JSONObject()
+                .put("gameModeEnabled", profile.resourceSaver.gameModeEnabled)
+                .put("downscale", profile.resourceSaver.downscale)
+                .put("fps", profile.resourceSaver.fps)
+                .put("compactionEnabled", profile.resourceSaver.compactionEnabled)
+                .put("compactionIntervalMinutes", profile.resourceSaver.compactionIntervalMinutes)
+                .put("standbyBucketEnabled", profile.resourceSaver.standbyBucketEnabled))
             .put("autoRestoreAfterReboot", profile.autoRestoreAfterReboot)
             .put("schedule", JSONObject()
                 .put("autoStopAfterHours", profile.schedule.autoStopAfterHours)
@@ -116,6 +124,7 @@ object GameProfileCodec {
         val saver = json.optJSONObject("saver") ?: JSONObject()
         val schedule = json.optJSONObject("schedule") ?: JSONObject()
         val guards = json.optJSONObject("guards") ?: JSONObject()
+        val resourceSaver = json.optJSONObject("resourceSaver") ?: JSONObject()
         val storedDays = schedule.optJSONArray("daysOfWeek") ?: JSONArray()
         GameProfile(
             id = json.getString("id"),
@@ -137,6 +146,16 @@ object GameProfileCodec {
             reliabilityBoost = json.optBoolean("reliabilityBoost", true),
             frozenCheckMinutes = json.optInt("frozenCheckMinutes", 0),
             snapshotIntervalMinutes = json.optInt("snapshotIntervalMinutes", 0),
+            resourceSaver = ResourceSaverDomain.normalized(
+                ResourceSaverSettings(
+                    gameModeEnabled = resourceSaver.optBoolean("gameModeEnabled", false),
+                    downscale = resourceSaver.optDouble("downscale", 0.5).toFloat(),
+                    fps = resourceSaver.optInt("fps", 30),
+                    compactionEnabled = resourceSaver.optBoolean("compactionEnabled", false),
+                    compactionIntervalMinutes = resourceSaver.optInt("compactionIntervalMinutes", 10),
+                    standbyBucketEnabled = resourceSaver.optBoolean("standbyBucketEnabled", false),
+                ),
+            ),
             autoRestoreAfterReboot = json.optBoolean("autoRestoreAfterReboot", false),
             schedule = GameSchedule(
                 autoStopAfterHours = schedule.optInt("autoStopAfterHours", 0),

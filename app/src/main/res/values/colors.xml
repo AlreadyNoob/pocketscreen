@@ -1,0 +1,6 @@
+<resources>
+    <color name="vscreen_background_dark">#071A17</color>
+    <color name="vscreen_surface_dark">#102A25</color>
+    <color name="vscreen_primary_dark">#72E0BE</color>
+    <color name="vscreen_text_dark">#F0F7F4</color>
+</resources>

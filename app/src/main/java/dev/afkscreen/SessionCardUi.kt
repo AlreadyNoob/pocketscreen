@@ -77,7 +77,7 @@ internal fun SessionPanel(
     onToggleMute: (HostedApp) -> Unit,
     onOpenHistory: () -> Unit,
     onShowResources: () -> Unit,
-    onDimScreen: () -> Unit,
+    onScreenOff: () -> Unit,
 ) {
     var sessionActionsExpanded by remember(session.displayId) { mutableStateOf(false) }
     var appActionsPackage by remember(session.displayId) { mutableStateOf<String?>(null) }
@@ -198,7 +198,7 @@ internal fun SessionPanel(
             morph.snapTo(if (previewExpanded) 1f else 0f)
         }
     }
-    val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.innerDividerAlpha)
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant
     AfkCard(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(AfkRadii.card))
@@ -379,10 +379,10 @@ internal fun SessionPanel(
                                 },
                                 menuContent = {
                                     DropdownMenuItem(
-                                        text = { Text("Dim") },
+                                        text = { Text("Screen-Off") },
                                         onClick = {
                                             appActionsPackage = null
-                                            onDimScreen()
+                                            onScreenOff()
                                         },
                                     )
                                     DropdownMenuItem(

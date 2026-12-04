@@ -65,11 +65,17 @@ object Freezer {
                 want.forEach { setStatus(c, it, "not paused: another app shares its display") }
                 continue
             }
-            val r = Vd.exec("am start --display $display -f $NO_HISTORY_FLAGS -n ${c.packageName}/.ParkActivity")
+            val token = ParkActivity.issueLaunchToken(c, display)
+            val r = Vd.exec(
+                "am start --display $display -f $NO_HISTORY_FLAGS -n ${c.packageName}/.ParkActivity " +
+                    "--ei ${ParkActivity.EXTRA_DISPLAY_ID} $display " +
+                    "--es ${ParkActivity.EXTRA_TOKEN} $token",
+            )
             Debug.write("park display $display: ${r.trim().take(900)}")
             // Give Android a moment to stop what is underneath.
             Thread.sleep(1500)
             val started = ParkActivity.isParked()
+            if (!started) ParkActivity.revokeLaunchToken(c, display)
             val why = r.lineSequence().firstOrNull { it.contains("Exception") || it.contains("Error") }?.trim()?.take(160)
             for (pkg in want) {
                 val st = if (started) activityState(pkg, display) else null

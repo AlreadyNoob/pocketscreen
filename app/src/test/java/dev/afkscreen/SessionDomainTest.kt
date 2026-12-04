@@ -8,6 +8,13 @@ import org.junit.Test
 
 class SessionDomainTest {
     @Test
+    fun watchdogDoesNotTreatBackendFailureAsDisplayLoss() {
+        assertEquals(DisplayHealth.ConfirmedAlive, DisplayHealthDomain.classify(Result.success(true)))
+        assertEquals(DisplayHealth.ConfirmedMissing, DisplayHealthDomain.classify(Result.success(false)))
+        assertTrue(DisplayHealthDomain.classify(Result.failure(IllegalStateException("binder unavailable"))) is DisplayHealth.Unknown)
+    }
+
+    @Test
     fun taskParserSkipsMalformedEntriesAndKeepsMultipleTasks() {
         val tasks = SessionDomain.parseDisplayTasks(
             """[{"taskId":11,"packageName":"pkg.one","componentName":"pkg.one/.Main"},{"taskId":12,"packageName":"pkg.one"},{"taskId":-1,"packageName":"invalid"},{"taskId":13}]""",
@@ -40,6 +47,34 @@ class SessionDomainTest {
     }
 
     @Test
+    fun atomicSessionMutationPreservesOtherSessionsAndUnreadableEntries() {
+        val selected = SavedSession(
+            displayId = 7,
+            apps = listOf(SavedHostedApp("pkg.one", "One", taskId = 4)),
+            width = 720,
+            height = 1280,
+            density = 320,
+            saverEnabled = true,
+            originalWidth = 540,
+        )
+        val other = SavedSession(8, "pkg.two", 720, 1280, 320)
+        val unreadable = "corrupted-session-record"
+        val entries = setOf(selected.encode(), other.encode(), unreadable)
+
+        val updated = updateSavedSessionEntry(entries, 7) { current ->
+            current.copy(apps = current.apps.map { it.copy(ownedByUser = true) })
+        }
+
+        assertEquals(3, updated.size)
+        assertTrue(unreadable in updated)
+        assertEquals(other, updated.mapNotNull(SavedSession::decode).single { it.displayId == 8 })
+        val changed = updated.mapNotNull(SavedSession::decode).single { it.displayId == 7 }
+        assertTrue(changed.saverEnabled)
+        assertEquals(540, changed.originalWidth)
+        assertTrue(changed.apps.single().ownedByUser)
+    }
+
+    @Test
     fun saverScaleKeepsDensityProportionalAndRoundsDimensionsEven() {
         assertEquals(
             DisplayResolution(540, 960, 240),
@@ -54,6 +89,51 @@ class SessionDomainTest {
             DisplayResolution(320, 568, 142),
             SaverDomain.scaledResolution(720, 1280, 320, 0),
         )
+    }
+
+    @Test
+    fun saverResolutionRestoresOriginalSizeOnlyWhileViewerIsVisible() {
+        val original = DisplayResolution(720, 1280, 320)
+        assertEquals(
+            DisplayResolution(360, 640, 160),
+            SaverDomain.saverResolution(
+                original,
+                reduceResolution = true,
+                viewerVisible = false,
+                returnToNormalInViewer = true,
+                packageIncompatible = false,
+                scalePercent = 50,
+            ),
+        )
+        assertEquals(
+            original,
+            SaverDomain.saverResolution(
+                original,
+                reduceResolution = true,
+                viewerVisible = true,
+                returnToNormalInViewer = true,
+                packageIncompatible = false,
+                scalePercent = 50,
+            ),
+        )
+        assertEquals(
+            DisplayResolution(360, 640, 160),
+            SaverDomain.saverResolution(
+                original,
+                reduceResolution = true,
+                viewerVisible = true,
+                returnToNormalInViewer = false,
+                packageIncompatible = false,
+                scalePercent = 50,
+            ),
+        )
+    }
+
+    @Test
+    fun manuallyTurningSaverOffAlsoDisablesGuardSaver() {
+        assertTrue(SaverDomain.shouldManuallyDisableGuardSaver(requestedEnabled = false, guardSaverEnabled = true))
+        assertFalse(SaverDomain.shouldManuallyDisableGuardSaver(requestedEnabled = false, guardSaverEnabled = false))
+        assertFalse(SaverDomain.shouldManuallyDisableGuardSaver(requestedEnabled = true, guardSaverEnabled = true))
     }
 
     @Test

@@ -14,3 +14,6 @@ captures/
 
 # Release zips
 *.zip
+*.jks
+*.keystore
+/keystore.base64

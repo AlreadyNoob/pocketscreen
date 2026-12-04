@@ -103,10 +103,15 @@ class AppCatalogViewModel(application: Application) : AndroidViewModel(applicati
             }.sortedWith(compareBy({ it.category.ordinal }, { it.label.lowercase() }))
             mutableInstalledApps.value = installed
             val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val results = packageManager.queryIntentActivities(
-                query,
-                PackageManager.ResolveInfoFlags.of(0L),
-            )
+            val results = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentActivities(
+                    query,
+                    PackageManager.ResolveInfoFlags.of(0L),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(query, 0)
+            }
             val resolved = results.distinctBy { it.activityInfo?.packageName }
             val loaded = mutableListOf<LauncherApp>()
             resolved.chunked(LABEL_BATCH_SIZE).forEach { batch ->

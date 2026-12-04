@@ -12,6 +12,15 @@ data class SnapshotRetentionPlan(
     val totalBytes: Long,
 )
 
+object SnapshotImageDomain {
+    fun isJpeg(data: ByteArray): Boolean =
+        data.size >= 4 &&
+            data[0] == 0xff.toByte() &&
+            data[1] == 0xd8.toByte() &&
+            data[data.lastIndex - 1] == 0xff.toByte() &&
+            data.last() == 0xd9.toByte()
+}
+
 object SnapshotRetentionDomain {
     fun plan(
         records: List<SnapshotRecord>,

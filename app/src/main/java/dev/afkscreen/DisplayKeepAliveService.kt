@@ -22,12 +22,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 class DisplayKeepAliveService : Service() {
@@ -36,9 +35,10 @@ class DisplayKeepAliveService : Service() {
     private val sessionAppCounts = mutableMapOf<Int, Int>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val resourceSaverController by lazy { ResourceSaverController(this) }
     private val restartEngine = RestartEngine()
-    private val restartEngineMutex = Mutex()
     private val restartPausedUntil = ConcurrentHashMap<Pair<Int, String>, Long>()
+    private val monitoringDisplays = ConcurrentHashMap.newKeySet<Int>()
     private val alertRateLimiter = GameAfkAlertRateLimiter()
     private val guardDecisionDomain = GuardDecisionDomain()
     private val guardStates = ConcurrentHashMap<Int, GuardState>()
@@ -79,36 +79,41 @@ class DisplayKeepAliveService : Service() {
         override fun run() {
             val ids = synchronized(sessionIds) { sessionIds.toList() }
             if (ids.isNotEmpty()) {
-                serviceScope.launch {
-                    restartEngineMutex.withLock {
-                        ids.forEach { id ->
-                            val alive = runCatching { ShizukuBridge.displayService?.isDisplayAlive(id) == true }
-                                .getOrElse {
-                                    Log.e(TAG, "Watchdog could not query display $id", it)
-                                    ServiceEventLog.append(
-                                        this@DisplayKeepAliveService,
-                                        "Display $id health check failed: ${it.message}",
+                ids.forEach { id ->
+                    if (monitoringDisplays.add(id)) {
+                        serviceScope.launch {
+                            try {
+                                val health = DisplayHealthDomain.classify(ShizukuBridge.isDisplayAlive(id))
+                                when (health) {
+                                    DisplayHealth.ConfirmedMissing -> emitAfkAlert(
+                                        id,
+                                        AfkAlertType.DISPLAY_LOST,
+                                        "Virtual display lost",
+                                        "Display $id is confirmed missing; user action is needed to recreate the session.",
                                     )
-                                    false
+                                    DisplayHealth.ConfirmedAlive -> {
+                                        try {
+                                            monitorHostedApps(id)
+                                            evaluateSessionFeatures(id)
+                                        } catch (error: Exception) {
+                                            if (error is CancellationException) throw error
+                                            Log.e(TAG, "Could not monitor hosted apps on display $id", error)
+                                            ServiceEventLog.append(
+                                                this@DisplayKeepAliveService,
+                                                "Could not monitor hosted apps on display $id: ${error.message}",
+                                            )
+                                        }
+                                    }
+                                    is DisplayHealth.Unknown -> {
+                                        Log.w(TAG, "Watchdog health is unknown for display $id: ${health.reason}")
+                                        ServiceEventLog.append(
+                                            this@DisplayKeepAliveService,
+                                            "Display $id health is unknown because the backend query failed: ${health.reason}",
+                                        )
+                                    }
                                 }
-                            if (!alive) {
-                                emitAfkAlert(
-                                    id,
-                                    AfkAlertType.DISPLAY_LOST,
-                                    "Virtual display lost",
-                                    "Display $id is unavailable; user action is needed to recreate the session.",
-                                )
-                            } else {
-                                try {
-                                    monitorHostedApps(id)
-                                    evaluateSessionFeatures(id)
-                                } catch (error: Exception) {
-                                    Log.e(TAG, "Could not monitor hosted apps on display $id", error)
-                                    ServiceEventLog.append(
-                                        this@DisplayKeepAliveService,
-                                        "Could not monitor hosted apps on display $id: ${error.message}",
-                                    )
-                                }
+                            } finally {
+                                monitoringDisplays.remove(id)
                             }
                         }
                     }
@@ -301,7 +306,11 @@ class DisplayKeepAliveService : Service() {
     private fun unregisterGuardObservers() {
         runCatching { unregisterReceiver(batteryChangedReceiver) }
         runCatching {
-            thermalListener?.let { getSystemService(PowerManager::class.java)?.removeThermalStatusListener(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                thermalListener?.let {
+                    getSystemService(PowerManager::class.java)?.removeThermalStatusListener(it)
+                }
+            }
         }
         runCatching {
             networkCallback?.let { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
@@ -419,6 +428,9 @@ class DisplayKeepAliveService : Service() {
             }
             ShizukuBridge.launchPackageOnDisplay(displayId, app.packageName, app.launchUri)
                 .onSuccess {
+                    val resourceSettings = profiles.firstOrNull { it.id == app.profileId }?.resourceSaver
+                        ?: ResourceSaverSettings()
+                    resourceSaverController.onGameRestarted(app.packageName, resourceSettings)
                     updateReportCounters(displayId, restartDelta = 1, crashDelta = 1)
                     emitAfkAlert(
                         displayId,
@@ -449,8 +461,36 @@ class DisplayKeepAliveService : Service() {
 
     private suspend fun evaluateSessionFeatures(displayId: Int) {
                 val saved = SessionStore.read(this).firstOrNull { it.displayId == displayId } ?: return
-                val profile = saved.profileId?.let { profileId ->
-                    SessionStore.readProfiles(this).firstOrNull { it.id == profileId }
+                val profiles = SessionStore.readProfiles(this)
+                val profile = saved.profileId?.let { profileId -> profiles.firstOrNull { it.id == profileId } }
+                val resourceApps = saved.apps.filterNot { it.ownedByUser }.distinctBy { it.packageName }.map { app ->
+                    val appProfile = profiles.firstOrNull { it.id == (app.profileId ?: saved.profileId) }
+                    app to (appProfile?.resourceSaver ?: ResourceSaverSettings())
+                }
+                val needsCompaction = resourceApps.any { (_, settings) ->
+                    settings.compactionEnabled && settings.compactionIntervalMinutes > 0
+                }
+                val viewerOpen = if (needsCompaction) {
+                    ShizukuBridge.getPerformanceMetrics(displayId).getOrNull()
+                        ?.let {
+                            runCatching { org.json.JSONObject(it).optBoolean("viewerAttached", true) }
+                                .getOrDefault(true)
+                        }
+                        ?: true
+                } else {
+                    false
+                }
+                val deviceInUse = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+                resourceApps.forEach { (app, resourceSettings) ->
+                    resourceSaverController.startSession(displayId, app.packageName, resourceSettings)
+                    resourceSaverController.tickSession(
+                        displayId = displayId,
+                        packageName = app.packageName,
+                        settings = resourceSettings,
+                        saverEnabled = saved.saverEnabled,
+                        viewerOpen = viewerOpen,
+                        deviceInUse = deviceInUse,
+                    )
                 }
                 val preferences = getSharedPreferences(SETTINGS_FILE, MODE_PRIVATE)
                 val guards = profile?.guards ?: GameGuardSettings(
@@ -600,7 +640,13 @@ class DisplayKeepAliveService : Service() {
                                 return@forEach
                             }
                             ShizukuBridge.launchPackageOnDisplay(displayId, app.packageName, app.launchUri)
-                                .onSuccess { updateReportCounters(displayId, restartDelta = 1) }
+                                .onSuccess {
+                                    val resourceSettings = profiles.firstOrNull {
+                                        it.id == (app.profileId ?: saved.profileId)
+                                    }?.resourceSaver ?: ResourceSaverSettings()
+                                    resourceSaverController.onGameRestarted(app.packageName, resourceSettings)
+                                    updateReportCounters(displayId, restartDelta = 1)
+                                }
                                 .onFailure {
                                     ServiceEventLog.append(this, "Offline relaunch failed for ${app.packageName}: ${it.message}")
                                 }
@@ -841,6 +887,7 @@ class DisplayKeepAliveService : Service() {
                 ?.apps.orEmpty()
                 .map { it.packageName }
                 .toSet()
+            resourceSaverController.stopSession(displayId, stoppedPackages)
             val report = AfkReportStore.read(this, displayId)
             SessionStore.remove(this, displayId)
             getSharedPreferences(SETTINGS_FILE, MODE_PRIVATE).edit()
@@ -1127,6 +1174,7 @@ class DisplayKeepAliveService : Service() {
                     .onFailure { ServiceEventLog.append(this, "Scheduled profile Saver setup failed: ${it.message}") }
                 synchronized(sessionIds) { saverSessionIds.add(displayId) }
             }
+            resourceSaverController.startSession(displayId, profile.packageName, profile.resourceSaver)
             if (profile.muteAudio) GameAfkPackageStateStore.setMuted(this, profile.packageName, true)
             if (profile.reliabilityBoost) GameAfkPackageStateStore.applyReliabilityBoost(this, profile.packageName)
             if (profile.schedule.autoStopAfterHours > 0) {
@@ -1193,7 +1241,7 @@ class DisplayKeepAliveService : Service() {
         val saverCount = synchronized(sessionIds) { saverSessionIds.size }
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("AFK Screen")
+            .setContentTitle("VScreen")
             .setContentText(
                 "$count display${if (count == 1) "" else "s"} · " +
                     "$appCount app${if (appCount == 1) "" else "s"}" +

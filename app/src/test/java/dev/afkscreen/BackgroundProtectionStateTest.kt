@@ -82,6 +82,38 @@ class BackgroundProtectionStateTest {
         assertNull(MuteProtectionDomain.planMute("ignore"))
     }
 
+    @Test
+    fun appOpReadbackRequiresARecognizedMode() {
+        assertEquals(
+            "allow",
+            AppOpModeDomain.parse("PLAY_AUDIO: allow; time=+2s\nDefault mode: allow", "PLAY_AUDIO"),
+        )
+        assertEquals(
+            "ignore",
+            AppOpModeDomain.parse("No operations.\nDefault mode: ignore", "PLAY_AUDIO"),
+        )
+        assertNull(AppOpModeDomain.parse("No operations.", "PLAY_AUDIO"))
+        assertNull(AppOpModeDomain.parse("PLAY_AUDIO: unexpected", "PLAY_AUDIO"))
+    }
+
+    @Test
+    fun malformedPersistedPackageStateFailsInsteadOfBecomingAnEmptyMap() {
+        assertTrue(GameAfkPackageStateStore.readChanges(null).isEmpty())
+        assertTrue(GameAfkPackageStateStore.readStringMap("").isEmpty())
+
+        val corruptChanges = runCatching {
+            GameAfkPackageStateStore.readChanges("""{"com.example.game":[{"key":"appops.RUN_IN_BACKGROUND"}]}""")
+        }.exceptionOrNull()
+        assertTrue(corruptChanges is IllegalStateException)
+        assertTrue(corruptChanges?.message.orEmpty().contains("original record was preserved"))
+
+        val corruptMuteState = runCatching {
+            GameAfkPackageStateStore.readStringMap("{broken")
+        }.exceptionOrNull()
+        assertTrue(corruptMuteState is IllegalStateException)
+        assertTrue(corruptMuteState?.message.orEmpty().contains("original record was preserved"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun boostPlanRejectsMalformedPackageNames() {
         BackgroundProtectionDomain.planReliabilityBoost(

@@ -39,7 +39,7 @@ internal fun SessionSummary(
 ) {
     val status = sessionDisplayStatus(session.displayAlive, session.hostedApps.map { it.state })
     val statusColor = when (status) {
-        SessionDisplayStatus.RUNNING -> semanticStatusColor(AppColors.success, AppColors.successLight)
+        SessionDisplayStatus.RUNNING -> semanticStatusColor(AppColors.success, AppColors.successOnLightSurface)
         SessionDisplayStatus.APP_CLOSED -> MaterialTheme.colorScheme.onSurfaceVariant
         SessionDisplayStatus.DISPLAY_LOST -> MaterialTheme.colorScheme.error
     }
@@ -212,7 +212,7 @@ internal fun LiveDisplayPreview(
             .border(
                 BorderStroke(
                     AfkBorders.hairlineWidth,
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.previewAlpha),
+                    MaterialTheme.colorScheme.outlineVariant,
                 ),
                 RoundedCornerShape(AfkRadii.small),
             )
@@ -248,7 +248,7 @@ internal fun LiveDisplayPreview(
             Modifier.align(Alignment.BottomStart)
                 .padding(AfkSpacing.x2)
                 .background(
-                    androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                    AppColors.previewScrim,
                     RoundedCornerShape(AfkRadii.small),
                 )
                 .padding(horizontal = AfkSpacing.x2, vertical = AfkSpacing.x1),
@@ -258,7 +258,7 @@ internal fun LiveDisplayPreview(
             Box(
                 Modifier.size(AfkSizes.previewLiveDot)
                     .background(
-                        if (hasFrame) semanticStatusColor(AppColors.success, AppColors.successLight)
+                        if (hasFrame) semanticStatusColor(AppColors.success, AppColors.successOnLightSurface)
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                         androidx.compose.foundation.shape.CircleShape,
                     ),
@@ -266,7 +266,7 @@ internal fun LiveDisplayPreview(
             Text(
                 badge,
                 style = MaterialTheme.typography.labelSmall,
-                color = androidx.compose.ui.graphics.Color.White,
+                color = AppColors.onPreviewScrim,
             )
         }
     }

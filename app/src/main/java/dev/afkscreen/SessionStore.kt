@@ -10,6 +10,20 @@ import org.json.JSONObject
 
 private val Context.sessionDataStore by preferencesDataStore(name = "active_sessions")
 
+internal fun updateSavedSessionEntry(
+    entries: Set<String>,
+    displayId: Int,
+    transform: (SavedSession) -> SavedSession,
+): Set<String> {
+    val updated = entries.toMutableSet()
+    val existing = entries.firstNotNullOfOrNull { encoded ->
+        SavedSession.decode(encoded)?.takeIf { it.displayId == displayId }?.let { encoded to it }
+    } ?: return entries
+    updated.remove(existing.first)
+    updated += transform(existing.second).encode()
+    return updated
+}
+
 data class SavedHostedApp(
     val packageName: String,
     val label: String,
@@ -185,17 +199,20 @@ object SessionStore {
             ?.takeIf(String::isNotBlank)
 
     suspend fun updateAppLaunchUri(context: Context, packageName: String, launchUri: String?) {
-        read(context).filter { session -> session.apps.any { it.packageName == packageName } }
-            .forEach { session ->
-                save(
-                    context,
+        context.sessionDataStore.edit { preferences ->
+            preferences[sessionsKey] = preferences[sessionsKey].orEmpty().mapTo(mutableSetOf()) { encoded ->
+                val session = SavedSession.decode(encoded)
+                if (session == null || session.apps.none { it.packageName == packageName }) {
+                    encoded
+                } else {
                     session.copy(
                         apps = session.apps.map { app ->
                             if (app.packageName == packageName) app.copy(launchUri = launchUri) else app
                         },
-                    ),
-                )
+                    ).encode()
+                }
             }
+        }
     }
 
     suspend fun saveProfile(context: Context, profile: GameProfile) {
@@ -239,35 +256,33 @@ object SessionStore {
     }
 
     suspend fun markTaskStopped(context: Context, displayId: Int, task: DisplayTask) {
-        val saved = read(context).firstOrNull { it.displayId == displayId } ?: return
-        val updated = saved.apps.map { app ->
-            if (app.packageName == task.packageName &&
-                (app.taskId == task.taskId || app.taskId < 0)
-            ) {
-                app.copy(taskId = -1, ownedByUser = true)
-            } else {
-                app
-            }
+        updateSession(context, displayId) { saved ->
+            saved.copy(
+                apps = saved.apps.map { app ->
+                    if (app.packageName == task.packageName &&
+                        (app.taskId == task.taskId || app.taskId < 0)
+                    ) {
+                        app.copy(taskId = -1, ownedByUser = true)
+                    } else {
+                        app
+                    }
+                },
+            )
         }
-        save(context, saved.copy(apps = updated))
     }
 
     suspend fun markPackageStopped(context: Context, displayId: Int, packageName: String) {
-        val saved = read(context).firstOrNull { it.displayId == displayId } ?: return
-        save(
-            context,
+        updateSession(context, displayId) { saved ->
             saved.copy(
                 apps = saved.apps.map { app ->
                     if (app.packageName == packageName) app.copy(taskId = -1, ownedByUser = true) else app
                 },
-            ),
-        )
+            )
+        }
     }
 
     suspend fun markPackageRunning(context: Context, displayId: Int, packageName: String) {
-        val saved = read(context).firstOrNull { it.displayId == displayId } ?: return
-        save(
-            context,
+        updateSession(context, displayId) { saved ->
             saved.copy(
                 apps = saved.apps.map { app ->
                     if (app.packageName == packageName) {
@@ -283,8 +298,22 @@ object SessionStore {
                         app
                     }
                 },
-            ),
-        )
+            )
+        }
+    }
+
+    private suspend fun updateSession(
+        context: Context,
+        displayId: Int,
+        transform: (SavedSession) -> SavedSession,
+    ) {
+        context.sessionDataStore.edit { preferences ->
+            preferences[sessionsKey] = updateSavedSessionEntry(
+                preferences[sessionsKey].orEmpty(),
+                displayId,
+                transform,
+            )
+        }
     }
 
     suspend fun read(context: Context): List<SavedSession> =

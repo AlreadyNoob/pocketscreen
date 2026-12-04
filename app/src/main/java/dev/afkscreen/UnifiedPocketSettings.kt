@@ -35,9 +35,6 @@ object UnifiedPocketSettings {
     fun saverResizeIncompatiblePackages(context: Context): Set<String> =
         settings(context).getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
 
-    fun enableSaverDoze(context: Context): Boolean =
-        settings(context).getBoolean("enable_saver_doze", false)
-
     fun forceStopAppsInSaver(context: Context): Boolean =
         settings(context).getBoolean("force_stop_apps_in_saver", false)
 

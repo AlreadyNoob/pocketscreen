@@ -9,5 +9,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io")
     }
 }
-rootProject.name = "PocketScreen"
+rootProject.name = "VScreen"
 include(":app")

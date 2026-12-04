@@ -174,12 +174,12 @@ internal fun LogTimelineRow(group: LogGroup, onCopy: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val tickColor = when (entry.level) {
         LogLevel.INFO -> AppColors.levelTick
-        LogLevel.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningLight)
+        LogLevel.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningOnLightSurface)
         LogLevel.ERROR -> scheme.error
     }
     val metaColor = when (entry.level) {
         LogLevel.INFO -> scheme.onSurfaceVariant
-        LogLevel.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningLight)
+        LogLevel.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningOnLightSurface)
         LogLevel.ERROR -> scheme.error
     }
     Column(
@@ -192,7 +192,7 @@ internal fun LogTimelineRow(group: LogGroup, onCopy: () -> Unit) {
             Modifier.fillMaxWidth()
                 .height(IntrinsicSize.Min)
                 .padding(horizontal = AfkSpacing.x4, vertical = AfkSpacing.logRowVertical),
-            horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x3 - 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x1),
         ) {
             Box(
                 Modifier.fillMaxHeight()
@@ -200,7 +200,7 @@ internal fun LogTimelineRow(group: LogGroup, onCopy: () -> Unit) {
                     .clip(RoundedCornerShape(AfkRadii.logLevelTick))
                     .background(tickColor),
             )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AfkSpacing.x1)) {
                 Row(verticalAlignment = Alignment.Top) {
                     Text(
                         if (isDiagnostic && !expanded) summary.withBreakOpportunities() else message.withBreakOpportunities(),
@@ -214,7 +214,7 @@ internal fun LogTimelineRow(group: LogGroup, onCopy: () -> Unit) {
                             Modifier.padding(start = AfkSpacing.x2)
                                 .clip(RoundedCornerShape(AfkRadii.segmentedInner))
                                 .background(scheme.surfaceContainerHigh)
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                .padding(horizontal = AfkSpacing.x1, vertical = AfkSpacing.x1),
                         ) {
                             Text(
                                 "×${group.count}",
@@ -255,7 +255,7 @@ internal fun LogTimelineRow(group: LogGroup, onCopy: () -> Unit) {
         }
         HorizontalDivider(
             thickness = AfkBorders.hairlineWidth,
-            color = scheme.onSurface.copy(alpha = AfkBorders.logDividerAlpha),
+            color = scheme.outlineVariant,
         )
     }
 }

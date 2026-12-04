@@ -15,6 +15,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import dev.afkscreen.ShellCommandRunner
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -267,16 +268,17 @@ class VdService : IVdService.Stub() {
     // ---- task listing ----
 
     private fun isRunning(pkg: String): Boolean = try {
-        val p = ProcessBuilder("sh", "-c", "pidof $pkg").redirectErrorStream(true).start()
-        val o = p.inputStream.bufferedReader().readText().trim()
-        p.waitFor()
-        o.isNotEmpty() && o.all { it.isDigit() || it == ' ' }
-    } catch (_: Throwable) { true }
+        val output = ShellCommandRunner().run(
+            listOf("pidof", pkg),
+            acceptedExitCodes = setOf(0, 1),
+        ).trim()
+        output.isNotEmpty() && output.all { it.isDigit() || it == ' ' }
+    } catch (_: Exception) {
+        true
+    }
 
     override fun tasksOn(displayId: Int): String = try {
-        val p = ProcessBuilder("sh", "-c", "dumpsys activity activities").redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
+        val out = ShellCommandRunner().run(listOf("dumpsys", "activity", "activities"))
         val dispRe = Regex("^Display #(\\d+)")
         val taskRe = Regex("^\\s*\\* Task\\{\\w+ #(\\d+) type=standard A=\\d+:([\\w.]+)")
         var cur = -1
@@ -294,12 +296,12 @@ class VdService : IVdService.Stub() {
     }
 
     private fun run(cmd: String): String = try {
-        val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        out.take(6000)
-    } catch (t: Throwable) {
-        "ERR: $t"
+        ShellCommandRunner().run(
+            listOf("sh", "-c", cmd),
+            acceptedExitCodes = setOf(0, 1),
+        ).take(6000)
+    } catch (error: Exception) {
+        "ERR: $error"
     }
 
     // ---- display creation ----
@@ -408,7 +410,7 @@ class VdService : IVdService.Stub() {
             args[i] = when {
                 types[i] == IBinder::class.java -> token
                 types[i] == Int::class.javaPrimitiveType -> if (ints++ == 0) lockFlags else vd.id
-                types[i] == String::class.java -> if (i == 2) "PocketScreen display ${vd.id}" else "com.android.shell"
+                types[i] == String::class.java -> if (i == 2) "VScreen display ${vd.id}" else "com.android.shell"
                 else -> null // WorkSource, history tag, callback
             }
         }

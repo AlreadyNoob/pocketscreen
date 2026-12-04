@@ -36,6 +36,23 @@ internal fun guardSaverPreferenceKey(displayId: Int): String = "game_afk_guard_s
 internal fun guardSaverManuallyDisabledPreferenceKey(displayId: Int): String =
     "game_afk_guard_saver_manually_disabled_$displayId"
 
+sealed interface DisplayHealth {
+    data object ConfirmedAlive : DisplayHealth
+    data object ConfirmedMissing : DisplayHealth
+    data class Unknown(val reason: String) : DisplayHealth
+}
+
+object DisplayHealthDomain {
+    fun classify(result: Result<Boolean>): DisplayHealth = result.fold(
+        onSuccess = { alive ->
+            if (alive) DisplayHealth.ConfirmedAlive else DisplayHealth.ConfirmedMissing
+        },
+        onFailure = { error ->
+            DisplayHealth.Unknown(error.message ?: "Display health could not be queried.")
+        },
+    )
+}
+
 object SessionDomain {
     const val DISPLAY_BUFFER_BUDGET_BYTES = 128L * 1024 * 1024
     const val SINGLE_DISPLAY_BUFFER_LIMIT_BYTES = 64L * 1024 * 1024

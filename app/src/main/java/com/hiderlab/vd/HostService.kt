@@ -17,6 +17,7 @@ import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import java.util.concurrent.atomic.AtomicBoolean
+import dev.afkscreen.MainActivity
 import dev.afkscreen.R
 
 /** Foreground service: keeps this app's process alive while the hidden display is up. */
@@ -39,13 +40,17 @@ class HostService : Service() {
                 val nm = ctx.getSystemService(NotificationManager::class.java)
                 nm.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "App alerts", NotificationManager.IMPORTANCE_DEFAULT))
                 val open = PendingIntent.getActivity(
-                    ctx, 2, Intent(ctx, PocketScreenActivity::class.java),
+                    ctx, 2, Intent(ctx, MainActivity::class.java),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
+                val appLabel = runCatching {
+                    val pm = ctx.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(c.pkg, 0)).toString()
+                }.getOrDefault(c.pkg)
                 val n = Notification.Builder(ctx, ALERT_CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("${Apps.label(ctx, c.pkg)} closed unexpectedly")
-                    .setContentText("Tap to open PocketScreen and relaunch it.")
+                    .setContentTitle("$appLabel closed unexpectedly")
+                    .setContentText("Tap to open VScreen and relaunch it.")
                     .setContentIntent(open)
                     .setAutoCancel(true)
                     .build()
@@ -132,7 +137,7 @@ class HostService : Service() {
     /** Freezes / resumes the apps that have "Freeze when the screen is off", then re-plans the checks. */
     private fun onScreenChanged(off: Boolean) {
         val pm = getSystemService(PowerManager::class.java)
-        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketScreen:check").also { wakeLock = it }
+        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VScreen:check").also { wakeLock = it }
         try { wl.acquire(20_000L) } catch (_: Throwable) {}
         val ctx = applicationContext
         Thread {
@@ -153,7 +158,10 @@ class HostService : Service() {
             addAction(I2.ACTION_SCREEN_ON); addAction(I2.ACTION_SCREEN_OFF)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(alarmReceiver, f, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(alarmReceiver, f)
+        else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(alarmReceiver, f)
+        }
         alarmRegistered = true
         try {
             getSystemService(android.hardware.display.DisplayManager::class.java)
@@ -182,7 +190,7 @@ class HostService : Service() {
 
     private fun runPassWithWakeLock() {
         val pm = getSystemService(PowerManager::class.java)
-        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketScreen:check").also { wakeLock = it }
+        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VScreen:check").also { wakeLock = it }
         try { wl.acquire(60_000L) } catch (_: Throwable) {}
         val ctx = applicationContext
         Thread {
@@ -202,7 +210,7 @@ class HostService : Service() {
         }.start()
     }
 
-    /** Asks Android not to doze PocketScreen (see [Vd.exemptFromDoze]). Retried a few times if it didn't take. */
+    /** Asks Android not to doze VScreen (see [Vd.exemptFromDoze]). Retried a few times if it didn't take. */
     private fun ensureExempt(ctx: Context) {
         if (exempted || exemptTries >= 5 || Vd.service == null) return
         exemptTries++
@@ -320,7 +328,7 @@ class HostService : Service() {
 
     private fun buildNotification(apps: List<String>): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, PocketScreenActivity::class.java),
+            this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val stop = PendingIntent.getService(
@@ -328,8 +336,8 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_pocketscreen)
-            .setContentTitle("PocketScreen")
+            .setSmallIcon(R.drawable.ic_stat_vscreen)
+            .setContentTitle("VScreen")
             .setContentText(statusText(apps))
             .setContentIntent(open)
             .setOngoing(true)

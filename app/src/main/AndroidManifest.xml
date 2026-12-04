@@ -12,7 +12,10 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Needed to enumerate all app targets for the launcher catalog and package-scoped session policies. -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <queries>
         <intent>
@@ -52,7 +55,7 @@
             android:exported="true"
             android:allowEmbedded="true"
             android:resizeableActivity="true"
-            android:taskAffinity="com.hiderlab.vd.park"
+            android:taskAffinity="${applicationId}.park"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <activity
@@ -82,7 +85,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the PocketScreen hidden-display controller alive while apps run on it" />
+                android:value="Keeps the VScreen hidden-display controller alive while apps run on it" />
         </service>
         <service
             android:name=".StopAllTileService"

@@ -1,6 +1,7 @@
 package dev.afkscreen
 
 import android.app.Activity
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.Context
 import android.graphics.Matrix
@@ -10,7 +11,6 @@ import android.provider.Settings
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.inputmethod.BaseInputConnection
@@ -63,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -90,76 +89,49 @@ class DisplayViewerActivity : ComponentActivity() {
     private var displayWidth = 720
     private var displayHeight = 1280
     private var displayDensity = 320
-    private var saverOutputIntervalMs = 1_000
-    private val dimmedSaverMutex = Mutex()
     private val physicalDisplayPowerMutex = Mutex()
-    private var dimmedSaverSyncJob: Job? = null
     private var physicalDisplayPowerJob: Job? = null
     private var physicalDisplayPoweredOff = false
-    var dimFallbackVisible by mutableStateOf(false)
-        private set
-    private var brightnessBeforeDim = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-    private var keepScreenOnBeforeDim = false
+    private var keepScreenOnBeforeScreenOff = false
     private var volumeUpPressed = false
     private var volumeDownPressed = false
     private var volumeChordConsumed = false
-    var screenDimmed by mutableStateOf(false)
+    var screenOff by mutableStateOf(false)
         private set
 
-    fun toggleScreenDimmed() {
-        if (screenDimmed) {
-            if (physicalDisplayPoweredOff) {
-                physicalDisplayPowerJob = lifecycleScope.launch {
-                    requestPhysicalDisplayPowerMode(enabled = true)
-                        .onSuccess {
-                            physicalDisplayPoweredOff = false
-                            restoreScreenBrightness()
-                        }
-                        .onFailure {
-                            Toast.makeText(
-                                this@DisplayViewerActivity,
-                                "Could not restore the display. Keep the volume keys pressed and try again.",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                }
-            } else {
-                restoreScreenBrightness()
-            }
-        } else {
-            val attributes = window.attributes
-            brightnessBeforeDim = attributes.screenBrightness
-            keepScreenOnBeforeDim =
-                attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
-            attributes.screenBrightness = 0f
-            window.attributes = attributes
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            screenDimmed = true
-            dimFallbackVisible = true
-            syncDimmedSaverMode()
+    fun toggleScreenOff() {
+        if (physicalDisplayPowerJob?.isActive == true) return
+        if (screenOff) {
             physicalDisplayPowerJob = lifecycleScope.launch {
-                requestPhysicalDisplayPowerMode(enabled = false)
+                requestPhysicalDisplayPowerMode(enabled = true)
                     .onSuccess {
-                        physicalDisplayPoweredOff = true
-                        if (screenDimmed) {
-                            dimFallbackVisible = false
-                        } else {
-                            requestPhysicalDisplayPowerMode(enabled = true)
-                                .onSuccess { physicalDisplayPoweredOff = false }
-                                .onFailure {
-                                    Toast.makeText(
-                                        this@DisplayViewerActivity,
-                                        "Could not restore the display after Dim was cancelled.",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                        }
+                        physicalDisplayPoweredOff = false
+                        screenOff = false
+                        restoreKeepScreenOnFlag()
                     }
                     .onFailure {
                         Toast.makeText(
                             this@DisplayViewerActivity,
-                            "Display power-off failed (${it.message.orEmpty().take(120)}); " +
-                                "using the black-screen fallback.",
+                            "Could not turn the screen on: ${it.message.orEmpty().take(120)}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }
+        } else {
+            keepScreenOnBeforeScreenOff =
+                window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            physicalDisplayPowerJob = lifecycleScope.launch {
+                requestPhysicalDisplayPowerMode(enabled = false)
+                    .onSuccess {
+                        physicalDisplayPoweredOff = true
+                        screenOff = true
+                    }
+                    .onFailure {
+                        restoreKeepScreenOnFlag()
+                        Toast.makeText(
+                            this@DisplayViewerActivity,
+                            "Could not turn the screen off: ${it.message.orEmpty().take(120)}",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -167,22 +139,16 @@ class DisplayViewerActivity : ComponentActivity() {
         }
     }
 
-    private fun restoreScreenBrightness() {
-        if (!screenDimmed) return
-        dimFallbackVisible = false
-        val attributes = window.attributes
-        attributes.screenBrightness = brightnessBeforeDim
-        window.attributes = attributes
-        if (!keepScreenOnBeforeDim) {
+    private fun restoreKeepScreenOnFlag() {
+        if (!keepScreenOnBeforeScreenOff) {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        screenDimmed = false
-        syncDimmedSaverMode()
+        keepScreenOnBeforeScreenOff = false
     }
 
     private suspend fun requestPhysicalDisplayPowerMode(enabled: Boolean): Result<Unit> {
         return physicalDisplayPowerMutex.withLock {
-            val backendState = withTimeoutOrNull(DIMMED_SAVER_CONNECT_TIMEOUT_MS) {
+            val backendState = withTimeoutOrNull(SCREEN_OFF_CONNECT_TIMEOUT_MS) {
                 ShizukuBridge.state.first { state ->
                     state == ShizukuBridge.State.Ready ||
                         state == ShizukuBridge.State.Unavailable ||
@@ -198,50 +164,10 @@ class DisplayViewerActivity : ComponentActivity() {
         }
     }
 
-    fun onViewerSurfaceChanged(surface: Surface?) {
-        if (surface?.isValid == true && screenDimmed) syncDimmedSaverMode()
-    }
-
-    private fun syncDimmedSaverMode() {
-        if (displayId < 0) return
-        dimmedSaverSyncJob?.cancel()
-        dimmedSaverSyncJob = lifecycleScope.launch {
-            dimmedSaverMutex.withLock {
-                val shouldEnable = screenDimmed
-                val backendState = withTimeoutOrNull(DIMMED_SAVER_CONNECT_TIMEOUT_MS) {
-                    ShizukuBridge.state.first { state ->
-                        state == ShizukuBridge.State.Ready ||
-                            state == ShizukuBridge.State.Unavailable ||
-                            state == ShizukuBridge.State.PermissionRequired ||
-                            state == ShizukuBridge.State.PermissionDenied ||
-                            state is ShizukuBridge.State.Error
-                    }
-                }
-                if (shouldEnable != screenDimmed) return@withLock
-                if (backendState != ShizukuBridge.State.Ready) {
-                    Toast.makeText(
-                        this@DisplayViewerActivity,
-                        "Saver couldn't sync with screen dimming: display service isn't ready.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@withLock
-                }
-                ShizukuBridge.setViewerDimmedSaver(displayId, shouldEnable, saverOutputIntervalMs)
-                    .onFailure {
-                        Toast.makeText(
-                            this@DisplayViewerActivity,
-                            "Saver couldn't ${if (shouldEnable) "start" else "stop"} with screen dimming: " +
-                                "${it.message}",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-            }
-        }
-    }
-
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
-            (screenDimmed || volumeChordConsumed)
+            (screenOff || volumeChordConsumed)
         ) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
@@ -250,9 +176,9 @@ class DisplayViewerActivity : ComponentActivity() {
                     } else {
                         volumeDownPressed = true
                     }
-                    if (screenDimmed && volumeUpPressed && volumeDownPressed) {
+                    if (screenOff && volumeUpPressed && volumeDownPressed) {
                         volumeChordConsumed = true
-                        toggleScreenDimmed()
+                        toggleScreenOff()
                     }
                 }
                 KeyEvent.ACTION_UP -> {
@@ -270,13 +196,26 @@ class DisplayViewerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        restoreScreenBrightness()
+        screenOff = false
+        if (displayId >= 0) {
+            lifecycleScope.launch {
+                ShizukuBridge.setViewerActive(displayId, false).onFailure {
+                    ServiceEventLog.append(
+                        this@DisplayViewerActivity,
+                        "Could not mark viewer inactive for display $displayId: ${it.message}",
+                    )
+                }
+            }
+        }
         val pendingPowerOperation = physicalDisplayPowerJob
         if (physicalDisplayPoweredOff || pendingPowerOperation?.isActive == true) {
             physicalDisplayPowerJob = lifecycleScope.launch {
                 pendingPowerOperation?.join()
                 requestPhysicalDisplayPowerMode(enabled = true)
-                    .onSuccess { physicalDisplayPoweredOff = false }
+                    .onSuccess {
+                        physicalDisplayPoweredOff = false
+                        restoreKeepScreenOnFlag()
+                    }
                     .onFailure {
                         Toast.makeText(
                             this@DisplayViewerActivity,
@@ -285,6 +224,8 @@ class DisplayViewerActivity : ComponentActivity() {
                         ).show()
                     }
             }
+        } else {
+            restoreKeepScreenOnFlag()
         }
         volumeUpPressed = false
         volumeDownPressed = false
@@ -325,16 +266,13 @@ class DisplayViewerActivity : ComponentActivity() {
         displayWidth = intent.getIntExtra(EXTRA_WIDTH, 720)
         displayHeight = intent.getIntExtra(EXTRA_HEIGHT, 1280)
         displayDensity = intent.getIntExtra(EXTRA_DENSITY, 320)
-        saverOutputIntervalMs = SaverDomain.normalizedInterval(
-            intent.getIntExtra(EXTRA_SAVER_OUTPUT_INTERVAL, 1_000),
-        )
         if (displayId < 0) {
             Toast.makeText(this, "No active virtual display was selected.", Toast.LENGTH_LONG).show()
             finish()
             return
         }
-        if (intent.getBooleanExtra(EXTRA_START_DIMMED, false)) {
-            toggleScreenDimmed()
+        if (intent.getBooleanExtra(EXTRA_START_SCREEN_OFF, false)) {
+            toggleScreenOff()
         }
         onBackPressedDispatcher.addCallback(
             this,
@@ -375,9 +313,8 @@ class DisplayViewerActivity : ComponentActivity() {
         const val EXTRA_WIDTH = "display_width"
         const val EXTRA_HEIGHT = "display_height"
         const val EXTRA_DENSITY = "display_density"
-        const val EXTRA_START_DIMMED = "start_dimmed"
-        const val EXTRA_SAVER_OUTPUT_INTERVAL = "saver_output_interval_ms"
-        private const val DIMMED_SAVER_CONNECT_TIMEOUT_MS = 30_000L
+        const val EXTRA_START_SCREEN_OFF = "start_screen_off"
+        private const val SCREEN_OFF_CONNECT_TIMEOUT_MS = 30_000L
     }
 }
 
@@ -399,6 +336,7 @@ private fun ViewerContent(
     var width by remember { mutableStateOf(initialWidth) }
     var height by remember { mutableStateOf(initialHeight) }
     var density by remember { mutableStateOf(densityDpi) }
+    var displaySizeKnown by remember { mutableStateOf(false) }
     var targetPackage by remember { mutableStateOf(packageName) }
     var text by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Connecting viewer…") }
@@ -415,7 +353,6 @@ private fun ViewerContent(
     var appSearch by remember { mutableStateOf("") }
     var pendingForceStopPackage by remember { mutableStateOf<String?>(null) }
     var expandedTaskMenuId by remember { mutableStateOf<Int?>(null) }
-
     fun recordInputResult(error: Throwable?) {
         val blocked = error?.requiresSecurityDebuggingSetting() == true
         activity.getSharedPreferences("afkscreen_settings", Context.MODE_PRIVATE)
@@ -445,26 +382,27 @@ private fun ViewerContent(
         activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastTaskRefresh = 0L
             while (true) {
-                kotlinx.coroutines.delay(1_000)
                 if (targetPackage.isBlank()) {
                     ShizukuBridge.getDisplayTargetPackage(displayId).getOrNull()
                         ?.takeIf { it.isNotBlank() }
                         ?.let { targetPackage = it }
                 }
                 ShizukuBridge.getDisplaySize(displayId).getOrNull()?.let { size ->
-                    if (size.size >= 2 && size[0] > 0 && size[1] > 0 &&
-                        (size[0] != width || size[1] != height)
-                    ) {
-                        width = size[0]
-                        height = size[1]
+                    if (size.size >= 3 && size[0] > 0 && size[1] > 0 && size[2] > 0) {
+                        if (size[0] != width || size[1] != height) {
+                            width = size[0]
+                            height = size[1]
+                        }
+                        density = size[2]
+                        displaySizeKnown = true
                     }
-                    if (size.size >= 3 && size[2] > 0) density = size[2]
                 }
                 val now = SystemClock.uptimeMillis()
                 if (now - lastTaskRefresh >= 5_000) {
                     ShizukuBridge.getRunningTasks(displayId).onSuccess { runningTasks = it }
                     lastTaskRefresh = now
                 }
+                kotlinx.coroutines.delay(1_000)
             }
         }
     }
@@ -519,12 +457,35 @@ private fun ViewerContent(
         }
     }
 
+    val movableDisplayPreview = remember(displayId, motionEventQueue) {
+        androidx.compose.runtime.movableContentOf<Modifier> { modifier ->
+            DisplayPreview(
+                modifier = modifier,
+                activity = activity,
+                displayId = displayId,
+                width = width,
+                height = height,
+                motionEventQueue = motionEventQueue,
+                scope = scope,
+                edgeToEdge = fullScreen,
+                onKeyboardText = { sendText(it) },
+                onKeyboardKey = { injectKey(it) },
+                onStatus = { status = it },
+                onAttachedChanged = { isAttached = it },
+                onOutsideDoubleTap = if (fullScreen) {
+                    { fullScreen = false; controlsVisible = true }
+                } else {
+                    { fullScreen = true; controlsVisible = false }
+                },
+            )
+        }
+    }
+
     fun stopSession() {
         scope.launch {
             ShizukuBridge.stopDisplay(displayId)
                 .onSuccess {
                     isAttached = false
-                    SessionStore.remove(activity, displayId)
                     activity.startService(
                         Intent(activity, DisplayKeepAliveService::class.java)
                             .setAction(DisplayKeepAliveService.ACTION_STOP_SESSION)
@@ -594,9 +555,12 @@ private fun ViewerContent(
         }
     }
 
-    LaunchedEffect(fullScreen, activity.screenDimmed) {
+    LaunchedEffect(fullScreen, activity.screenOff) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+            return@LaunchedEffect
+        }
         val controller = activity.window.insetsController ?: return@LaunchedEffect
-        if (fullScreen || activity.screenDimmed) {
+        if (fullScreen || activity.screenOff) {
             controller.systemBarsBehavior =
                 android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(android.view.WindowInsets.Type.systemBars())
@@ -608,25 +572,13 @@ private fun ViewerContent(
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (fullScreen) {
             Box(Modifier.fillMaxSize().imePadding()) {
-                DisplayPreview(
-                    modifier = Modifier.fillMaxSize(),
-                    activity = activity,
-                    displayId = displayId,
-                    width = width,
-                    height = height,
-                    motionEventQueue = motionEventQueue,
-                    scope = scope,
-                    edgeToEdge = true,
-                    onKeyboardText = { sendText(it) },
-                    onKeyboardKey = { injectKey(it) },
-                    onStatus = { status = it },
-                    onAttachedChanged = { isAttached = it },
-                    onViewerSurfaceChanged = { activity.onViewerSurfaceChanged(it) },
-                    onOutsideDoubleTap = {
-                        fullScreen = false
-                        controlsVisible = true
-                    },
-                )
+                if (displaySizeKnown) {
+                    movableDisplayPreview(Modifier.fillMaxSize())
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Connecting to virtual display…")
+                    }
+                }
                 if (controlsVisible) ViewerToolbar(
                     fullScreen = true,
                     runningAppCount = runningTasks.size,
@@ -652,7 +604,7 @@ private fun ViewerContent(
                     onHideControls = { controlsVisible = false },
                     translucent = true,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    onToggleScreenDimmed = { activity.toggleScreenDimmed() },
+                    onToggleScreenOff = { activity.toggleScreenOff() },
                 )
                 if (controlsVisible && inputBarVisible) Row(
                     Modifier.align(Alignment.BottomCenter)
@@ -727,7 +679,7 @@ private fun ViewerContent(
                 onScreenshot = { saveScreenshot() },
                 onRestart = { restartApp() },
                 onStop = { requestStopSession() },
-                onToggleScreenDimmed = { activity.toggleScreenDimmed() },
+                onToggleScreenOff = { activity.toggleScreenOff() },
             )
 
             if (showRunningApps) {
@@ -756,11 +708,11 @@ private fun ViewerContent(
                                             },
                                             menuContent = {
                                                 DropdownMenuItem(
-                                                    text = { Text("Dim") },
+                                                    text = { Text("Screen-Off") },
                                                     onClick = {
                                                         expandedTaskMenuId = null
                                                         showRunningApps = false
-                                                        activity.toggleScreenDimmed()
+                                                        activity.toggleScreenOff()
                                                     },
                                                 )
                                                 DropdownMenuItem(
@@ -973,24 +925,13 @@ private fun ViewerContent(
                 Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                DisplayPreview(
-                    modifier = Modifier.fillMaxSize(),
-                    activity = activity,
-                    displayId = displayId,
-                    width = width,
-                    height = height,
-                    motionEventQueue = motionEventQueue,
-                    scope = scope,
-                    onKeyboardText = { sendText(it) },
-                    onKeyboardKey = { injectKey(it) },
-                    onStatus = { status = it },
-                    onAttachedChanged = { isAttached = it },
-                    onViewerSurfaceChanged = { activity.onViewerSurfaceChanged(it) },
-                    onOutsideDoubleTap = {
-                        fullScreen = true
-                        controlsVisible = false
-                    },
-                )
+                if (displaySizeKnown) {
+                    movableDisplayPreview(Modifier.fillMaxSize())
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Connecting to virtual display…")
+                    }
+                }
             }
 
             if (controlsVisible && inputBarVisible) Row(
@@ -1103,19 +1044,6 @@ private fun ViewerContent(
             }
         }
         }
-        if (activity.screenDimmed && activity.dimFallbackVisible) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Color.Black)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent().changes.forEach { it.consume() }
-                            }
-                        }
-                    },
-            )
-        }
     }
 
     DisposableEffect(activity, displayId) {
@@ -1142,7 +1070,6 @@ private fun DisplayPreview(
     onKeyboardKey: (Int) -> Unit,
     onStatus: (String) -> Unit,
     onAttachedChanged: (Boolean) -> Unit,
-    onViewerSurfaceChanged: (Surface?) -> Unit,
     onOutsideDoubleTap: (() -> Unit)? = null,
 ) {
     val currentWidth by rememberUpdatedState(width)
@@ -1162,7 +1089,7 @@ private fun DisplayPreview(
                     .border(
                         BorderStroke(
                             AfkBorders.hairlineWidth,
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha),
+                            MaterialTheme.colorScheme.outlineVariant,
                         ),
                         RoundedCornerShape(AfkRadii.medium),
                     )
@@ -1186,6 +1113,13 @@ private fun DisplayPreview(
                                     onStatus("Waiting for ${ShizukuBridge.backendLabel}…")
                                     return@launch
                                 }
+                                ShizukuBridge.setViewerActive(displayId, true)
+                                    .onFailure {
+                                        ServiceEventLog.append(
+                                            activity,
+                                            "Could not activate viewer display $displayId before surface attachment: ${it.message}",
+                                        )
+                                    }
                                 ShizukuBridge.attachViewerSurface(displayId, holder.surface)
                                     .onSuccess {
                                         onAttachedChanged(true)
@@ -1205,7 +1139,7 @@ private fun DisplayPreview(
                                             Context.MODE_PRIVATE,
                                         ).getInt("viewer_frame_rate", 60)
                                         ShizukuBridge.setViewerFrameRate(displayId, fps)
-                                        onViewerSurfaceChanged(holder.surface)
+                                            .onFailure { onStatus("Viewer frame-rate hint couldn't be applied.") }
                                     }
                                     .onFailure {
                                         onStatus("Viewer couldn't connect to this display.")
@@ -1222,7 +1156,6 @@ private fun DisplayPreview(
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             onAttachedChanged(false)
-                            onViewerSurfaceChanged(null)
                             scope.launch {
                                 ShizukuBridge.detachViewerSurface(displayId)
                                     .onFailure {

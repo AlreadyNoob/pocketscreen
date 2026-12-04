@@ -83,23 +83,23 @@ fun AfkButton(
             containerColor = scheme.primary,
             contentColor = scheme.onPrimary,
             disabledContainerColor = scheme.surfaceContainerHigh,
-            disabledContentColor = scheme.onSurfaceVariant,
+            disabledContentColor = scheme.disabledContent,
         )
         AfkButtonVariant.TONAL -> ButtonDefaults.buttonColors(
             containerColor = scheme.accentTonalFill,
             contentColor = scheme.accentTonalContent,
             disabledContainerColor = scheme.surfaceContainerHigh,
-            disabledContentColor = scheme.onSurfaceVariant,
+            disabledContentColor = scheme.disabledContent,
         )
         AfkButtonVariant.TEXT -> ButtonDefaults.textButtonColors(
             contentColor = scheme.accentText,
-            disabledContentColor = scheme.onSurfaceVariant,
+            disabledContentColor = scheme.disabledContent,
         )
         AfkButtonVariant.DESTRUCTIVE -> ButtonDefaults.buttonColors(
             containerColor = scheme.errorContainer,
             contentColor = scheme.onErrorContainer,
             disabledContainerColor = scheme.surfaceContainerHigh,
-            disabledContentColor = scheme.onSurfaceVariant,
+            disabledContentColor = scheme.disabledContent,
         )
     }
     MaterialButton(
@@ -143,7 +143,7 @@ fun AfkCard(
         shape = RoundedCornerShape(AfkRadii.card),
         colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = AfkElevation.flat),
-        border = BorderStroke(AfkBorders.hairlineWidth, scheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha)),
+        border = BorderStroke(AfkBorders.hairlineWidth, scheme.outlineVariant),
         content = {
             Column(
                 Modifier.fillMaxWidth().padding(contentPadding),
@@ -309,7 +309,7 @@ fun AfkBanner(
     }
     val dot = when (severity) {
         AfkBannerSeverity.INFO -> scheme.primary
-        AfkBannerSeverity.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningLight)
+        AfkBannerSeverity.WARNING -> semanticStatusColor(AppColors.warning, AppColors.warningOnLightSurface)
         AfkBannerSeverity.ERROR -> scheme.error
     }
     val container = when (severity) {
@@ -321,7 +321,7 @@ fun AfkBanner(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AfkRadii.medium),
         color = container,
-        border = BorderStroke(AfkBorders.hairlineWidth, scheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha)),
+        border = BorderStroke(AfkBorders.hairlineWidth, scheme.outlineVariant),
     ) {
         Row(
             Modifier.fillMaxWidth().defaultMinSize(minHeight = AfkSizes.bannerMinHeight).padding(
@@ -355,7 +355,7 @@ fun AfkSectionHeader(
     )
 }
 
-/** Corner pattern for a row inside a segmented group: 20 dp outer corners, 6 dp inner corners. */
+/** Corner pattern for a row inside a segmented group: 20 dp outer corners, 8 dp inner corners. */
 fun segmentShape(index: Int, count: Int): Shape {
     val outer = AfkRadii.card
     val inner = AfkRadii.segmentedInner
@@ -367,7 +367,7 @@ fun segmentShape(index: Int, count: Int): Shape {
     }
 }
 
-/** A plain column of rows separated by a 2 dp gap. Rows draw their own surface and corners. */
+/** A plain column of rows separated by an 8 dp gap. Rows draw their own surface and corners. */
 @Composable
 fun AfkSegmentedGroup(
     modifier: Modifier = Modifier,
@@ -503,12 +503,12 @@ fun AfkSwitchRow(
                 checkedThumbColor = scheme.onPrimary,
                 checkedTrackColor = scheme.primary,
                 uncheckedThumbColor = scheme.onSurfaceVariant,
-                uncheckedTrackColor = AppColors.offTrack,
+                uncheckedTrackColor = scheme.offTrack,
                 uncheckedBorderColor = Color.Transparent,
                 disabledCheckedThumbColor = scheme.onPrimary,
                 disabledCheckedTrackColor = scheme.primary.copy(alpha = 0.38f),
                 disabledUncheckedThumbColor = scheme.onSurfaceVariant,
-                disabledUncheckedTrackColor = AppColors.offTrack,
+                disabledUncheckedTrackColor = scheme.offTrack,
                 disabledUncheckedBorderColor = Color.Transparent,
             ),
         )
@@ -688,7 +688,7 @@ fun AfkTabs(
         }
         HorizontalDivider(
             thickness = AfkBorders.hairlineWidth,
-            color = scheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha),
+            color = scheme.outlineVariant,
         )
     }
 }

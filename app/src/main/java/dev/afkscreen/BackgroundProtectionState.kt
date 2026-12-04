@@ -146,3 +146,18 @@ object MuteProtectionDomain {
             currentMode.equals(change.after, ignoreCase = true) &&
             change.before != null
 }
+
+object AppOpModeDomain {
+    private val knownModes = setOf("allow", "ignore", "deny", "foreground", "default")
+
+    fun parse(output: String, operation: String): String? {
+        val mode = Regex(
+            """(?:^|\n)\s*${Regex.escape(operation)}:\s*([a-z_]+)""",
+            RegexOption.IGNORE_CASE,
+        ).find(output)?.groupValues?.get(1)
+            ?: Regex("""(?:^|\n)\s*Default mode:\s*([a-z_]+)""", RegexOption.IGNORE_CASE)
+                .find(output)?.groupValues?.get(1)
+            ?: return null
+        return mode.lowercase().takeIf { it in knownModes }
+    }
+}

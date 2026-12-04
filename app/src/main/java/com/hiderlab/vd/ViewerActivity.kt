@@ -3,7 +3,6 @@ package com.hiderlab.vd
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -26,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import dev.afkscreen.MainActivity
 
 /**
  * Live view of one hidden display (pass its id as the "display" extra). Touches go to the
@@ -112,7 +112,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             window.attributes = lp
         }
-        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        window.setBackgroundDrawable(ColorDrawable(Ui.BG))
 
         backControls = AppSettings.backGesture(this)
         // Back gestures go to the app on the display (or are swallowed if turned off in Settings).
@@ -125,7 +125,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.BLACK)
+        root.setBackgroundColor(Ui.BG)
         // The keyboard takes its space off the bottom of the viewer, and the whole display is scaled
         // down to fit in what is left above it (see fit()).
         Ui.applyInsets(root, ime = true, onIme = { visible, _ ->
@@ -271,7 +271,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun leave() {
         startActivity(
-            Intent(this, PocketScreenActivity::class.java)
+            Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         )
         finish()

@@ -10,8 +10,8 @@
                 android:type="linear"
                 android:startX="0" android:startY="0"
                 android:endX="108" android:endY="108"
-                android:startColor="#14B89A"
-                android:endColor="#0A5C50" />
+                android:startColor="@color/vscreen_surface_dark"
+                android:endColor="@color/vscreen_background_dark" />
         </aapt:attr>
     </path>
 </vector>

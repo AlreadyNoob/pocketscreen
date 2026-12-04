@@ -40,4 +40,12 @@ class FrozenFrameAndSnapshotTest {
         assertEquals(listOf("middle", "newer"), plan.keep.map { it.fileName })
         assertEquals(120, plan.totalBytes)
     }
+
+    @Test
+    fun snapshotImageValidationRejectsIncompleteOrNonJpegData() {
+        assertTrue(SnapshotImageDomain.isJpeg(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0x00, 0xff.toByte(), 0xd9.toByte())))
+        assertFalse(SnapshotImageDomain.isJpeg(byteArrayOf()))
+        assertFalse(SnapshotImageDomain.isJpeg(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47)))
+        assertFalse(SnapshotImageDomain.isJpeg(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0x00, 0x00)))
+    }
 }

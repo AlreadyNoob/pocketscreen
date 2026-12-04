@@ -88,7 +88,7 @@ object Vd {
         exec("cmd deviceidle whitelist").lines().any { it.trim().split(",").getOrNull(1) == pkg }
 
     /**
-     * Keeps Android from putting PocketScreen to sleep. The limit checks have to keep running all night, but
+     * Keeps Android from putting VScreen to sleep. The limit checks have to keep running all night, but
      * in Doze (screen off, phone still) Android ignores wake locks and holds alarms back, so a check could
      * start and then stall until the phone was picked up. An app on the Doze allowlist is not held back.
      * Needs only Shizuku, so there is nothing to set up by hand. True once the allowlist shows the app.
@@ -105,7 +105,7 @@ object Vd {
         return ok
     }
 
-    /** Apps PocketScreen started that are still running, whether or not a scan of the displays shows them. */
+    /** Apps VScreen started that are still running, whether or not a scan of the displays shows them. */
     fun liveSessionPkgs(ctx: Context): List<String> =
         sessionPrefs(ctx).all.filter { it.value is Long }.keys.filter { exec("pidof $it").trim().firstOrNull()?.isDigit() == true }
 
@@ -556,7 +556,7 @@ object Vd {
 
     // ---- unexpected exits ----
 
-    /** An app PocketScreen launched whose process died without us stopping it. */
+    /** An app VScreen launched whose process died without us stopping it. */
     data class Crash(val pkg: String, val whenMs: Long, val reason: String, val landscape: Boolean)
 
     private fun crashPrefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("crashes", Context.MODE_PRIVATE)

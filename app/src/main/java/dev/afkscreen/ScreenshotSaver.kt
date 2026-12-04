@@ -22,7 +22,7 @@ object ScreenshotSaver {
                     val values = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, name)
                         put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AFK Screen")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/VScreen")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     val resolver = context.contentResolver
@@ -39,7 +39,7 @@ object ScreenshotSaver {
                         values.clear()
                         values.put(MediaStore.Images.Media.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
-                        Result.success("Saved screenshot to Pictures/AFK Screen/$name")
+                        Result.success("Saved screenshot to Pictures/VScreen/$name")
                     } catch (error: Exception) {
                         resolver.delete(uri, null, null)
                         throw error

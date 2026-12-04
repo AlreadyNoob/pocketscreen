@@ -1,13 +1,10 @@
 name: Build
 
-# Builds the debug APK on every push and pull request, and publishes it as a GitHub release
-# when the push is to main/master. The version (major.minor.patch) comes from the commit messages
-# since the last release: see .github/scripts/version.sh.
+# Lints, runs unit tests, and builds a debug APK on pushes and pull requests.
 on:
   push:
     branches: [main, master]
   pull_request:
-  workflow_dispatch:
 
 # Cancel an older run of the same branch when a newer commit arrives.
 concurrency:
@@ -19,16 +16,15 @@ permissions:
 
 jobs:
   build:
-    name: Build debug APK
-    runs-on: ubuntu-latest
+    name: Lint, unit test, and build debug APK
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: write # needed to create the release
     steps:
       - name: Check out
         uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the version is worked out from the tags and commits since the last release
+          persist-credentials: false
 
       - name: Work out the version
         id: ver
@@ -39,26 +35,43 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Set up Java 17
+      - name: Verify x86-64 runner
+        run: test "$(uname -m)" = "x86_64"
+
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
 
-      - name: Test and build
-        run: gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+
+      - name: Test and build debug APK
+        run: gradle --no-daemon --stacktrace lintDebug testDebugUnitTest assembleDebug
+
+      - name: Upload lint report on untrusted-branch failure
+        if: failure() && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Name the APK
         id: apk
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
-          APK="PocketScreen-${VERSION}.apk"
+          APK="VScreen-${VERSION}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "file=$APK" >> "$GITHUB_OUTPUT"
@@ -66,51 +79,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: pocketscreen-apk
+          name: vscreen-debug-apk
           path: ${{ steps.apk.outputs.file }}
           if-no-files-found: error
-
-      - name: Publish release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if gh release view "v${{ steps.apk.outputs.version }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release v${{ steps.apk.outputs.version }} already exists, not creating it again."
-            exit 0
-          fi
-          gh release create "v${{ steps.apk.outputs.version }}" "${{ steps.apk.outputs.file }}" \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
-            --title "PocketScreen ${{ steps.apk.outputs.version }}" \
-            --notes-file notes.md
-
-  sync-apk-to-machine:
-    name: Sync APK to local machine
-    needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Linux, ARM64, pocketscreen-apk-sync]
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Save latest APK locally
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pocketscreen-apk"
-          gh release download --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.apk' \
-            --dir "$RUNNER_TEMP/pocketscreen-apk"
-          apk="$(find "$RUNNER_TEMP/pocketscreen-apk" -maxdepth 1 -type f -name '*.apk' -print -quit)"
-          test -n "$apk"
-          unzip -tq "$apk"
-          destination=/home/enlist/vs/downloaded-apks/PocketScreen-latest.apk
-          temporary="${destination}.tmp"
-          trap 'rm -f "$temporary"' EXIT
-          install -m 0644 "$apk" "$temporary"
-          unzip -tq "$temporary"
-          mv -f "$temporary" "$destination"

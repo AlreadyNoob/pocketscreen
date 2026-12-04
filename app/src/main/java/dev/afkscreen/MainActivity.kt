@@ -1,18 +1,25 @@
 package dev.afkscreen
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.AlarmManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Process
 import android.os.PowerManager
+import android.os.StatFs
 import android.provider.Settings
 import android.widget.Toast
 import android.graphics.BitmapFactory
@@ -125,13 +132,17 @@ import androidx.compose.animation.core.spring
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalTime
 import java.util.UUID
+import java.io.File
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
@@ -339,8 +350,17 @@ private fun Dashboard(activity: MainActivity) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var diagnosticsText by remember { mutableStateOf("Run diagnostics to test Shizuku and display creation.") }
     var diagnosticsLoading by remember { mutableStateOf(false) }
+    var diagnosticsProgress by remember { mutableStateOf("") }
+    var diagnosticsChecks by remember { mutableStateOf<List<DiagnosticCheck>>(emptyList()) }
+    var diagnosticFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedDiagnosticCategory by remember { mutableStateOf(DiagnosticCategory.DEVICE_INFO) }
+    var selectedDiagnosticApp by remember { mutableStateOf<LauncherApp?>(null) }
+    var diagnosticsAppPickerOpen by remember { mutableStateOf(false) }
+    var diagnosticsAppSearch by remember { mutableStateOf("") }
     var performanceMetrics by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     val saverOperationVersions = remember { mutableMapOf<Int, Int>() }
+    val saverTransitionLocks = remember { mutableMapOf<Int, Mutex>() }
+    val stoppingDisplayIds = remember { mutableStateMapOf<Int, Boolean>() }
     var showDiagnostics by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
@@ -350,8 +370,6 @@ private fun Dashboard(activity: MainActivity) {
     var showMainMenu by remember { mutableStateOf(false) }
     var showLogSearch by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(activity.appearanceSettings.mode) }
-    var pureBlack by remember { mutableStateOf(activity.appearanceSettings.pureBlack) }
-    var dynamicColor by remember { mutableStateOf(activity.appearanceSettings.dynamicColor) }
     var pendingStopSession by remember { mutableStateOf<ActiveDisplay?>(null) }
     var pendingRestartSession by remember { mutableStateOf<ActiveDisplay?>(null) }
     var pendingLaunchLinkApp by remember { mutableStateOf<LauncherApp?>(null) }
@@ -384,9 +402,6 @@ private fun Dashboard(activity: MainActivity) {
     }
     var returnToNormalInViewer by remember {
         mutableStateOf(settings.getBoolean("return_to_normal_in_viewer", true))
-    }
-    var enableSaverDoze by remember {
-        mutableStateOf(settings.getBoolean("enable_saver_doze", false))
     }
     var forceStopAppsInSaver by remember {
         mutableStateOf(settings.getBoolean("force_stop_apps_in_saver", false))
@@ -501,6 +516,8 @@ private fun Dashboard(activity: MainActivity) {
     var profileMaintenanceEndDraft by remember { mutableStateOf("") }
     var profileDaysDraft by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var profileAutoStopHoursDraft by remember { mutableStateOf(0) }
+    var resourceSaverDraft by remember { mutableStateOf(ResourceSaverSettings()) }
+    var resourceStatusRefresh by remember { mutableStateOf(0) }
 
     val versionText = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val homeListState = rememberLazyListState()
@@ -518,8 +535,9 @@ private fun Dashboard(activity: MainActivity) {
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) < layout.totalItemsCount - 1
         }
     }
-    val filteredApps by produceState(emptyList<LauncherApp>(), apps, debouncedSearch, showSystemApps) {
-        value = withContext(Dispatchers.Default) {
+    var filteredApps by remember { mutableStateOf(emptyList<LauncherApp>()) }
+    LaunchedEffect(apps, debouncedSearch, showSystemApps) {
+        filteredApps = withContext(Dispatchers.Default) {
             apps.asSequence()
                 .filter { showSystemApps || !it.isSystem }
                 .filter {
@@ -981,6 +999,7 @@ private fun Dashboard(activity: MainActivity) {
         profileMaintenanceEndDraft = profile.schedule.maintenanceEndTime.orEmpty()
         profileDaysDraft = profile.schedule.daysOfWeek
         profileAutoStopHoursDraft = profile.schedule.autoStopAfterHours
+        resourceSaverDraft = ResourceSaverDomain.normalized(profile.resourceSaver)
     }
 
     fun updateHostedApp(displayId: Int, target: HostedApp, transform: (HostedApp) -> HostedApp) {
@@ -1044,10 +1063,15 @@ private fun Dashboard(activity: MainActivity) {
         }
     }
 
-    fun startApp(app: LauncherApp) {
-        if (busyPackage != null) return
+    fun startApp(app: LauncherApp, onComplete: (Result<ActiveDisplay>) -> Unit = {}) {
+        if (busyPackage != null) {
+            onComplete(Result.failure(IllegalStateException("Another app is already starting.")))
+            return
+        }
         busyPackage = app.packageName
         scope.launch {
+            var startedSession: ActiveDisplay? = null
+            var startFailure: Throwable? = null
             try {
                 val spec = selectedResolution
                 val launchUri = SessionStore.readAppLaunchLink(activity, app.packageName)
@@ -1059,7 +1083,9 @@ private fun Dashboard(activity: MainActivity) {
                     if (firstLaunchUri == null) app.packageName else "",
                 )
                 if (result.isFailure) {
-                    errorMessage = result.exceptionOrNull()?.message ?: "Virtual display launch failed."
+                    startFailure = result.exceptionOrNull()
+                        ?: IllegalStateException("Virtual display launch failed.")
+                    errorMessage = startFailure?.message ?: "Virtual display launch failed."
                     return@launch
                 }
 
@@ -1123,6 +1149,7 @@ private fun Dashboard(activity: MainActivity) {
                         } else {
                             errorMessage = "Could not launch ${app.label}: ${launchError.message}"
                         }
+                        startFailure = launchError
                         return@launch
                     }
                 }
@@ -1153,6 +1180,7 @@ private fun Dashboard(activity: MainActivity) {
                         startedAt = newSession.startedAt,
                     ),
                 )
+                startedSession = newSession
                 ServiceEventLog.append(activity, "Started ${app.label} on virtual display $id.")
                 activity.startForegroundService(
                     Intent(activity, DisplayKeepAliveService::class.java)
@@ -1169,10 +1197,673 @@ private fun Dashboard(activity: MainActivity) {
                 }
 
             } catch (error: Exception) {
+                startFailure = error
                 errorMessage = "Could not start ${app.label}: ${error.message}"
             } finally {
                 busyPackage = null
+                onComplete(
+                    startedSession?.let { Result.success(it) }
+                        ?: Result.failure(startFailure ?: IllegalStateException("App launch did not complete.")),
+                )
             }
+        }
+    }
+
+    fun resultCheck(label: String, result: Result<*>, success: (Any?) -> String): DiagnosticCheck =
+        result.fold(
+            onSuccess = { DiagnosticCheck(label, DiagnosticStatus.PASS, success(it)) },
+            onFailure = { DiagnosticCheck(label, DiagnosticStatus.FAIL, it.message ?: it.javaClass.simpleName) },
+        )
+
+    suspend fun collectDiagnosticChecks(
+        category: DiagnosticCategory,
+        app: LauncherApp?,
+        launchedSession: ActiveDisplay? = null,
+    ): List<DiagnosticCheck> = when (category) {
+        DiagnosticCategory.DEVICE_INFO -> {
+            val displayMetrics = activity.resources.displayMetrics
+            val memory = ActivityManager.MemoryInfo().also {
+                activity.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
+            }
+            val stat = StatFs(activity.filesDir.absolutePath)
+            val battery = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val batteryLevel = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val batteryScale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val batteryPercent = if (batteryLevel >= 0 && batteryScale > 0) {
+                "${batteryLevel * 100 / batteryScale}%"
+            } else {
+                "Unavailable"
+            }
+            val powerManager = activity.getSystemService(PowerManager::class.java)
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
+                powerManager.currentThermalStatus.toString()
+            } else {
+                "Unavailable on this Android version"
+            }
+            val hasNetwork = activity.getSystemService(ConnectivityManager::class.java)
+                ?.activeNetwork != null
+            listOf(
+                DiagnosticCheck("Device", DiagnosticStatus.INFO, "${Build.MANUFACTURER} ${Build.MODEL}"),
+                DiagnosticCheck(
+                    "VScreen version",
+                    DiagnosticStatus.INFO,
+                    "${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})",
+                ),
+                DiagnosticCheck(
+                    "Android",
+                    DiagnosticStatus.INFO,
+                    "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), build ${Build.DISPLAY}, " +
+                        "security patch ${Build.VERSION.SECURITY_PATCH}",
+                ),
+                DiagnosticCheck(
+                    "Device identifiers",
+                    DiagnosticStatus.INFO,
+                    "Device=${Build.DEVICE}, product=${Build.PRODUCT}, hardware=${Build.HARDWARE}",
+                ),
+                DiagnosticCheck(
+                    "Display",
+                    DiagnosticStatus.INFO,
+                    "${displayMetrics.widthPixels}×${displayMetrics.heightPixels} pixels, " +
+                        "${displayMetrics.densityDpi} dpi",
+                ),
+                DiagnosticCheck(
+                    "Memory",
+                    DiagnosticStatus.INFO,
+                    if (memory.totalMem > 0) {
+                        "${memory.availMem / (1024 * 1024)} MiB available / " +
+                            "${memory.totalMem / (1024 * 1024)} MiB total"
+                    } else {
+                        "Unavailable"
+                    },
+                ),
+                DiagnosticCheck(
+                    "App storage",
+                    DiagnosticStatus.INFO,
+                    "${stat.availableBytes / (1024 * 1024)} MiB available",
+                ),
+                DiagnosticCheck("Battery", DiagnosticStatus.INFO, batteryPercent),
+                DiagnosticCheck("Thermal status", DiagnosticStatus.INFO, thermal),
+                DiagnosticCheck("Network", DiagnosticStatus.INFO, if (hasNetwork) "A network is connected" else "No active network"),
+            )
+        }
+
+        DiagnosticCategory.BACKEND -> {
+            val spec = selectedResolution
+            val output = ShizukuBridge.runDiagnostics(spec.width, spec.height, spec.density)
+            if (output.isFailure) {
+                listOf(
+                    DiagnosticCheck(
+                        "Backend diagnostics",
+                        DiagnosticStatus.FAIL,
+                        output.exceptionOrNull()?.message ?: "Failed",
+                    ),
+                )
+            } else {
+                val lines = output.getOrThrow().lineSequence().toList()
+                val rootBackend = lines.any { it.equals("Root access active", ignoreCase = true) }
+                fun backendValue(prefix: String): String? = lines.firstOrNull {
+                    it.startsWith(prefix, ignoreCase = true)
+                }?.substringAfter(':')?.trim()
+                val checks = mutableListOf(
+                    DiagnosticCheck(
+                        "Backend authorization",
+                        if (rootBackend || backendValue("Shizuku permission granted") == "true") {
+                            DiagnosticStatus.PASS
+                        } else {
+                            DiagnosticStatus.FAIL
+                        },
+                        if (rootBackend) "Root backend active" else {
+                            "Shizuku permission ${backendValue("Shizuku permission granted") ?: "not confirmed"}"
+                        },
+                    ),
+                    DiagnosticCheck(
+                        "Display service",
+                        if (backendValue("Display UserService connected") == "true" ||
+                            backendValue("Display service connected") == "true"
+                        ) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                        backendValue("Display UserService connected")
+                            ?: backendValue("Display service connected")
+                            ?: "Not connected",
+                    ),
+                )
+                val displayLine = lines.firstOrNull { it.startsWith("Display diagnostic ", ignoreCase = true) }
+                if (displayLine != null) {
+                    checks += DiagnosticCheck(
+                        "Temporary display allocation",
+                        if (displayLine.contains("PASSED", true)) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                        displayLine.substringAfter(':').trim(),
+                    )
+                }
+                val details = lines.take(80).joinToString("\n").ifBlank { "No backend details returned." }
+                checks += DiagnosticCheck("Backend output", DiagnosticStatus.INFO, details)
+                checks
+            }
+        }
+
+        DiagnosticCategory.VIRTUAL_DISPLAY -> {
+            val active = ShizukuBridge.activeDisplayIds()
+            if (active.isFailure) {
+                listOf(DiagnosticCheck(
+                    "Active displays",
+                    DiagnosticStatus.FAIL,
+                    active.exceptionOrNull()?.message ?: "Could not query display service",
+                ))
+            } else if (active.getOrThrow().isEmpty()) {
+                val spec = selectedResolution
+                val output = ShizukuBridge.runDiagnostics(spec.width, spec.height, spec.density)
+                val details = output.getOrElse { it.message ?: "Temporary display test failed." }
+                listOf(
+                    DiagnosticCheck(
+                        "Active displays",
+                        DiagnosticStatus.INFO,
+                        "No active sessions; ran a temporary allocate-and-release display test.",
+                    ),
+                    DiagnosticCheck(
+                        "Temporary display test",
+                        if (details.contains("Display diagnostic PASSED", true)) {
+                            DiagnosticStatus.PASS
+                        } else {
+                            DiagnosticStatus.FAIL
+                        },
+                        details.lineSequence()
+                            .filter { it.startsWith("Display diagnostic", true) || it.contains("FAILED", true) }
+                            .take(4)
+                            .joinToString("\n")
+                            .ifBlank { details.take(500) },
+                    ),
+                )
+            } else {
+                buildList {
+                    active.getOrThrow().forEach { displayId ->
+                        val alive = ShizukuBridge.isDisplayAlive(displayId)
+                        add(
+                            resultCheck("Display $displayId alive", alive) {
+                                if (it == true) "Alive" else "Not alive"
+                            }.let { check ->
+                                if (alive.getOrNull() == false) check.copy(status = DiagnosticStatus.FAIL) else check
+                            },
+                        )
+                        val metrics = ShizukuBridge.getPerformanceMetrics(displayId)
+                        if (metrics.isSuccess) {
+                            val parsed = runCatching { JSONObject(metrics.getOrThrow()) }.getOrNull()
+                            add(
+                                DiagnosticCheck(
+                                    "Display $displayId performance",
+                                    DiagnosticStatus.INFO,
+                                    parsed?.let {
+                                        "Acquired ${it.optDouble("framesPerSecond5s", 0.0)} fps; " +
+                                            "viewer/app state depends on platform diagnostics."
+                                    } ?: "Metrics returned but could not be parsed.",
+                                ),
+                            )
+                        } else {
+                            add(
+                                DiagnosticCheck(
+                                    "Display $displayId performance",
+                                    DiagnosticStatus.UNAVAILABLE,
+                                    metrics.exceptionOrNull()?.message ?: "Metrics unavailable",
+                                ),
+                            )
+                        }
+                    }
+                    add(
+                        DiagnosticCheck(
+                            "Viewer gestures & Screen-Off",
+                            DiagnosticStatus.MANUAL,
+                            "Open the viewer and try fullscreen, minimize, double-tap, input, and Screen-Off; " +
+                                "these actions are not synthesized by diagnostics.",
+                        ),
+                    )
+                }
+            }
+        }
+
+        DiagnosticCategory.AFK_SESSION -> {
+            val session = launchedSession
+            if (app == null || session == null) {
+                listOf(DiagnosticCheck(
+                    "Selected app session",
+                    DiagnosticStatus.FAIL,
+                    "Choose an app and launch the AFK session test.",
+                ))
+            } else {
+                val alive = ShizukuBridge.isDisplayAlive(session.displayId)
+                val metrics = ShizukuBridge.getPerformanceMetrics(session.displayId)
+                buildList {
+                    add(DiagnosticCheck("Selected package", DiagnosticStatus.INFO, app.packageName))
+                    add(
+                        DiagnosticCheck(
+                            "App launch on virtual display",
+                            if (alive.getOrNull() == true) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                            if (alive.getOrNull() == true) {
+                                "${app.label} started on display ${session.displayId}; session is left running."
+                            } else {
+                                alive.exceptionOrNull()?.message ?: "Display is not alive after launch."
+                            },
+                        ),
+                    )
+                    add(
+                        if (metrics.isSuccess) {
+                            DiagnosticCheck(
+                                "Live session metrics",
+                                DiagnosticStatus.INFO,
+                                metrics.getOrThrow().take(2_000),
+                            )
+                        } else {
+                            DiagnosticCheck(
+                                "Live session metrics",
+                                DiagnosticStatus.UNAVAILABLE,
+                                metrics.exceptionOrNull()?.message ?: "Unavailable",
+                            )
+                        },
+                    )
+                    add(
+                        DiagnosticCheck(
+                            "AFK behavior",
+                            DiagnosticStatus.MANUAL,
+                            "The app remains running. Verify multi-app launch, Saver, viewer return-to-normal, " +
+                                "app restart, Stop all, and background behavior from the session controls.",
+                        ),
+                    )
+                }
+            }
+        }
+
+        DiagnosticCategory.SAVER -> {
+            val profile = app?.let { selected -> gameProfiles.firstOrNull { it.packageName == selected.packageName } }
+            val session = app?.let { selected ->
+                sessions.firstOrNull { current -> current.hostedApps.any { it.packageName == selected.packageName } }
+            }
+            buildList {
+                add(
+                    DiagnosticCheck(
+                        "Game profile",
+                        if (profile != null) DiagnosticStatus.PASS else DiagnosticStatus.INFO,
+                        profile?.name ?: "No saved profile for ${app?.packageName ?: "selected app"}",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Saver configuration",
+                        DiagnosticStatus.INFO,
+                        profile?.saver?.let {
+                            "Enabled=${it.enabled}, output interval=${it.outputIntervalMs} ms, " +
+                                "resolution reduction=${it.reduceResolution} (${it.resolutionScalePercent}%)"
+                        } ?: "Global output interval=${settings.getInt("saver_output_interval_ms", 1_000)} ms, " +
+                            "reduce-resolution=${settings.getBoolean("reduce_resolution_in_saver", true)}, " +
+                            "slow-background-checks=${settings.getBoolean("slow_background_checks_in_saver", true)}, " +
+                            "return-to-normal-in-viewer=${settings.getBoolean("return_to_normal_in_viewer", true)}, " +
+                            "device-wide Doze mutation=disabled, " +
+                            "force-stop=${settings.getBoolean("force_stop_apps_in_saver", false)}",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Resource Saver configuration",
+                        DiagnosticStatus.INFO,
+                        profile?.resourceSaver?.let {
+                            "Game Mode=${it.gameModeEnabled} (${it.downscale}, ${it.fps} fps), " +
+                                "compaction=${it.compactionEnabled}/${it.compactionIntervalMinutes} min, " +
+                                "standby bucket=${it.standbyBucketEnabled}"
+                        } ?: "No saved Resource Saver profile; no commands were applied by this test.",
+                    ),
+                )
+                profile?.resourceSaver?.let { resourceSaver ->
+                    if (resourceSaver.gameModeEnabled) {
+                        add(
+                            DiagnosticCheck(
+                                "Android Game Mode support",
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    DiagnosticStatus.INFO
+                                } else {
+                                    DiagnosticStatus.UNAVAILABLE
+                                },
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    "Supported by Android version; this diagnostic does not change it or confirm game readback."
+                                } else {
+                                    "Requires Android 12 (API 31) or newer."
+                                },
+                            ),
+                        )
+                    }
+                    if (resourceSaver.compactionEnabled) {
+                        add(
+                            DiagnosticCheck(
+                                "Memory compaction support",
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    DiagnosticStatus.INFO
+                                } else {
+                                    DiagnosticStatus.UNAVAILABLE
+                                },
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    "Android version is supported; command execution is not triggered by diagnostics."
+                                } else {
+                                    "Requires Android 11 (API 30) or newer."
+                                },
+                            ),
+                        )
+                    }
+                }
+                add(
+                    DiagnosticCheck(
+                        "Live session",
+                        if (session != null) DiagnosticStatus.PASS else DiagnosticStatus.INFO,
+                        session?.let {
+                            "Display ${it.displayId}; Saver=${it.saverEnabled}; guard Saver=${it.guardSaverEnabled}"
+                        } ?: "No active session found for this app.",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Resource Saver application state",
+                        DiagnosticStatus.MANUAL,
+                        "This test does not change Game Mode, standby bucket, or compact memory. " +
+                            "Use the per-app Resource Saver status and service logs to confirm readback.",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Saver viewer behavior",
+                        DiagnosticStatus.MANUAL,
+                        "With Saver enabled, verify output pacing, resolution, viewer return-to-normal, " +
+                            "fullscreen/minimize, and Screen-Off behavior.",
+                    ),
+                )
+            }
+        }
+
+        DiagnosticCategory.GUARDS -> {
+            val profile = app?.let { selected -> gameProfiles.firstOrNull { it.packageName == selected.packageName } }
+            val battery = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val batteryText = if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "Unavailable"
+            val networkConnected = activity.getSystemService(ConnectivityManager::class.java)
+                ?.activeNetwork != null
+            buildList {
+                add(DiagnosticCheck("Current battery", DiagnosticStatus.INFO, batteryText))
+                add(
+                    DiagnosticCheck(
+                        "Current network",
+                        DiagnosticStatus.INFO,
+                        if (networkConnected) "Connected" else "Disconnected",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Game guard settings",
+                        DiagnosticStatus.INFO,
+                        profile?.guards?.let {
+                            "Low-battery stop=${it.stopAtLowBattery} at ${it.stopBatteryPercent}%; " +
+                                "Saver threshold=${it.saverBatteryPercent}%; severe-thermal stop=${it.stopAtSevereThermal}; " +
+                                "offline alert=${it.offlineAlertSeconds}s; offline relaunch=${it.relaunchAfterOfflineMinutes} min"
+                        } ?: "No per-app guard profile exists.",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Global AFK guards",
+                        DiagnosticStatus.INFO,
+                        "Enabled=${settings.getBoolean("game_afk_guards_enabled", true)}, " +
+                            "Saver threshold=${settings.getInt("game_afk_saver_battery", 25)}%, " +
+                            "stop-low-battery=${settings.getBoolean("game_afk_stop_low_battery", true)} " +
+                            "at ${settings.getInt("game_afk_stop_battery", 10)}%, " +
+                            "stop-severe-thermal=${settings.getBoolean("game_afk_stop_severe_thermal", false)}, " +
+                            "offline-relaunch=${settings.getInt("game_afk_offline_relaunch_minutes", 0)} min",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Restart policy",
+                        DiagnosticStatus.INFO,
+                        profile?.let {
+                            "${it.restartPolicy.label}; max attempts=${it.maxRestartAttempts}; " +
+                                "reliability boost=${it.reliabilityBoost}"
+                        } ?: "No per-app restart profile exists.",
+                    ),
+                )
+                add(
+                    DiagnosticCheck(
+                        "Guard trigger behavior",
+                        DiagnosticStatus.MANUAL,
+                        "Low-battery, thermal, and network triggers are not forced because they can stop or restart the app.",
+                    ),
+                )
+            }
+        }
+
+        DiagnosticCategory.PROFILES -> {
+            val profile = app?.let { selected -> gameProfiles.firstOrNull { it.packageName == selected.packageName } }
+            buildList {
+                add(DiagnosticCheck("Saved profiles", DiagnosticStatus.INFO, "${gameProfiles.size} profile(s)"))
+                if (profile == null) {
+                    add(
+                        DiagnosticCheck(
+                            "Selected app profile",
+                            DiagnosticStatus.INFO,
+                            "No profile saved for ${app?.packageName ?: "the selected app"}.",
+                        ),
+                    )
+                } else {
+                    val roundTrip = GameProfileCodec.decode(GameProfileCodec.encode(profile)) == profile
+                    add(
+                        DiagnosticCheck(
+                            "Profile serialization",
+                            if (roundTrip) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                            if (roundTrip) "Profile encoded and decoded without data loss." else "Profile round-trip changed data.",
+                        ),
+                    )
+                    add(
+                        DiagnosticCheck(
+                            "Schedule & auto-stop",
+                            DiagnosticStatus.INFO,
+                            "Start=${profile.schedule.startTime ?: "off"}, stop=${profile.schedule.stopTime ?: "off"}, " +
+                                "days=${profile.schedule.daysOfWeek.sorted()}, auto-stop=${profile.schedule.autoStopAfterHours} h, " +
+                                "daily restart=${profile.schedule.dailyRestartTime ?: "off"}, maintenance=" +
+                                "${profile.schedule.maintenanceStartTime ?: "off"}–${profile.schedule.maintenanceEndTime ?: "off"}",
+                        ),
+                    )
+                    add(
+                        DiagnosticCheck(
+                            "Restore & monitoring",
+                            DiagnosticStatus.INFO,
+                            "Reboot restore=${profile.autoRestoreAfterReboot}, " +
+                                "frozen-app check=${profile.frozenCheckMinutes} min, " +
+                                "snapshot interval=${profile.snapshotIntervalMinutes} min.",
+                        ),
+                    )
+                }
+                add(
+                    DiagnosticCheck(
+                        "Scheduled actions",
+                        DiagnosticStatus.MANUAL,
+                        "Schedules, reboot recovery, snapshots, and frozen-app detection are inspected, not triggered.",
+                    ),
+                )
+            }
+        }
+
+        DiagnosticCategory.PERMISSIONS -> {
+            val notificationAllowed = Build.VERSION.SDK_INT < 33 ||
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val batteryUnrestricted = activity.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(activity.packageName) == true
+            val exactAlarmsAllowed = Build.VERSION.SDK_INT < 31 ||
+                activity.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+            listOf(
+                DiagnosticCheck(
+                    "Notification permission",
+                    if (notificationAllowed) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                    if (notificationAllowed) "Granted or not required" else "Not granted",
+                ),
+                DiagnosticCheck(
+                    "Usage access",
+                    if (activity.hasUsageStatsAccess()) DiagnosticStatus.PASS else DiagnosticStatus.FAIL,
+                    if (activity.hasUsageStatsAccess()) "Granted" else "Not granted",
+                ),
+                DiagnosticCheck(
+                    "Battery optimization",
+                    if (batteryUnrestricted) DiagnosticStatus.PASS else DiagnosticStatus.INFO,
+                    if (batteryUnrestricted) "VScreen is exempt" else "VScreen is subject to battery optimization",
+                ),
+                DiagnosticCheck(
+                    "Exact alarms",
+                    if (exactAlarmsAllowed) DiagnosticStatus.PASS else DiagnosticStatus.INFO,
+                    if (exactAlarmsAllowed) "Allowed or not required" else "Not allowed; scheduled starts may be delayed",
+                ),
+                DiagnosticCheck(
+                    "Input permission / access",
+                    DiagnosticStatus.MANUAL,
+                    "Input behavior depends on the selected backend and device; test in the viewer.",
+                ),
+                DiagnosticCheck(
+                    "AFK alert preferences",
+                    DiagnosticStatus.INFO,
+                    AfkAlertType.entries.joinToString { type ->
+                        "${type.name}=${settings.getBoolean("game_afk_alert_${type.name.lowercase()}", true)}"
+                    },
+                ),
+                DiagnosticCheck(
+                    "Keep-alive notification",
+                    DiagnosticStatus.MANUAL,
+                    if (sessions.isEmpty()) {
+                        "No active session; start one to test the foreground notification."
+                    } else {
+                        "${sessions.size} active session(s); verify the persistent notification and Stop all action."
+                    },
+                ),
+            )
+        }
+
+        DiagnosticCategory.LOGS_STORAGE -> {
+            val sessionLog = ServiceEventLog.read(activity)
+            val crashLog = ServiceEventLog.readCrash(activity)
+            val reportRoot = activity.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+                ?: activity.filesDir
+            val reportDir = File(reportRoot, "VScreen/Diagnostics")
+            listOf(
+                DiagnosticCheck(
+                    "Report folder",
+                    if (reportDir.exists() || reportDir.parentFile?.canWrite() == true) {
+                        DiagnosticStatus.PASS
+                    } else {
+                        DiagnosticStatus.INFO
+                    },
+                    reportDir.absolutePath,
+                ),
+                DiagnosticCheck(
+                    "Session log",
+                    DiagnosticStatus.INFO,
+                    "${sessionLog.lineSequence().count { it.isNotBlank() }} non-empty line(s)",
+                ),
+                DiagnosticCheck(
+                    "Crash log",
+                    DiagnosticStatus.INFO,
+                    if (crashLog.isBlank()) "No crash log recorded" else crashLog.lineSequence().toList().takeLast(10).joinToString("\n"),
+                ),
+                DiagnosticCheck(
+                    "Report retention",
+                    DiagnosticStatus.INFO,
+                    "Reports are written as separate timestamped files; older files are not deleted automatically.",
+                ),
+            )
+        }
+    }
+
+    suspend fun runDiagnosticCategories(categories: List<DiagnosticCategory>) {
+        if (diagnosticsLoading) return
+        val app = selectedDiagnosticApp
+        if (categories.any { it.requiresApp } && app == null) {
+            diagnosticsChecks = listOf(
+                DiagnosticCheck("App selection", DiagnosticStatus.FAIL, "Choose an installed app before running these categories."),
+            )
+            diagnosticsText = DiagnosticReportFormatter.format(
+                DiagnosticReport(
+                    selectedDiagnosticCategory,
+                    System.currentTimeMillis(),
+                    null,
+                    diagnosticsChecks,
+                ),
+            )
+            return
+        }
+        diagnosticsLoading = true
+        diagnosticFiles = emptyList()
+        var launchedSession: ActiveDisplay? = null
+        try {
+            categories.forEach { category ->
+                selectedDiagnosticCategory = category
+                diagnosticsProgress = "Running ${category.title}…"
+                val session: ActiveDisplay? = if (category == DiagnosticCategory.AFK_SESSION && app != null) {
+                    val completion = CompletableDeferred<Result<ActiveDisplay>>()
+                    startApp(app) { completion.complete(it) }
+                    val startResult = completion.await()
+                    if (startResult.isSuccess) {
+                        startResult.getOrThrow().also { launchedSession = it }
+                    } else {
+                        val failed = listOf(DiagnosticCheck(
+                            "App launch",
+                            DiagnosticStatus.FAIL,
+                            startResult.exceptionOrNull()?.message ?: "Could not start the selected app.",
+                        ))
+                        diagnosticsChecks = failed
+                        null
+                    }
+                } else {
+                    launchedSession
+                }
+                val checks = if (category == DiagnosticCategory.AFK_SESSION && session == null) {
+                    diagnosticsChecks
+                } else {
+                    runCatching { collectDiagnosticChecks(category, app, session) }
+                        .getOrElse { error ->
+                            listOf(DiagnosticCheck(
+                                "Diagnostic execution",
+                                DiagnosticStatus.FAIL,
+                                error.message ?: error.javaClass.simpleName,
+                            ))
+                        }
+                }
+                val report = DiagnosticReport(category, System.currentTimeMillis(), app?.packageName, checks)
+                val reportText = DiagnosticReportFormatter.format(report)
+                diagnosticsChecks = checks
+                diagnosticsText = reportText
+                try {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        val root = activity.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+                            ?: activity.filesDir
+                        val directory = File(root, "VScreen/Diagnostics")
+                        if (!directory.exists() && !directory.mkdirs()) {
+                            throw IllegalStateException("Could not create ${directory.absolutePath}")
+                        }
+                        val file = File(
+                            directory,
+                            DiagnosticReportFormatter.fileName(category, report.timestampMillis),
+                        )
+                        val content = "$reportText\nSaved report: ${file.absolutePath}\n"
+                        file.writeText(content)
+                        file.absolutePath
+                    }
+                    diagnosticFiles = diagnosticFiles + savedPath
+                    diagnosticsText = "$reportText\n\nSaved report: $savedPath"
+                    ServiceEventLog.append(activity, "Diagnostic ${category.name} report saved: $savedPath")
+                } catch (error: Exception) {
+                    val failedChecks = checks + DiagnosticCheck(
+                        "Report storage",
+                        DiagnosticStatus.FAIL,
+                        error.message ?: "Could not write diagnostic report.",
+                    )
+                    diagnosticsChecks = failedChecks
+                    diagnosticsText = DiagnosticReportFormatter.format(
+                        report.copy(checks = failedChecks),
+                    )
+                    ServiceEventLog.append(activity, "Diagnostic ${category.name} report save failed: ${error.message}")
+                }
+            }
+        } finally {
+            diagnosticsLoading = false
+            diagnosticsProgress = ""
         }
     }
 
@@ -1180,7 +1871,7 @@ private fun Dashboard(activity: MainActivity) {
         if (!launchForegroundAppRequested) return@LaunchedEffect
         activity.consumeForegroundAppLaunchRequest()
         if (!activity.hasUsageStatsAccess()) {
-            errorMessage = "Grant Usage access to AFK Screen, then tap the tile again to move the previous foreground app."
+            errorMessage = "Grant Usage access to VScreen, then tap the tile again to move the previous foreground app."
             runCatching { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                 .onFailure { ServiceEventLog.append(activity, "Could not open Usage access settings: ${it.message}") }
             return@LaunchedEffect
@@ -1208,21 +1899,42 @@ private fun Dashboard(activity: MainActivity) {
     }
 
     fun stopSession(session: ActiveDisplay) {
+        val displayId = session.displayId
+        if (stoppingDisplayIds[displayId] == true) return
+        stoppingDisplayIds[displayId] = true
+        synchronized(saverOperationVersions) {
+            saverOperationVersions[displayId] = (saverOperationVersions[displayId] ?: 0) + 1
+        }
+        sessions.indexOfFirst { it.displayId == displayId }
+            .takeIf { it >= 0 }
+            ?.let { sessions[it] = sessions[it].copy(displayAlive = false) }
+        if (expandedPreviewDisplayId == displayId) expandedPreviewDisplayId = null
+        val transitionLock = synchronized(saverTransitionLocks) {
+            saverTransitionLocks.getOrPut(displayId) { Mutex() }
+        }
         scope.launch {
-            runCatching { ShizukuBridge.stopDisplay(session.displayId).getOrThrow() }
-                .onSuccess {
-                    SessionStore.remove(activity, session.displayId)
-                    activity.startService(
-                        Intent(activity, DisplayKeepAliveService::class.java)
-                            .setAction(DisplayKeepAliveService.ACTION_STOP_SESSION)
-                            .putExtra(DisplayKeepAliveService.EXTRA_DISPLAY_ID, session.displayId),
-                    )
-                    sessions.removeAll { it.displayId == session.displayId }
-                    ServiceEventLog.append(activity, "Stopped virtual display ${session.displayId}.")
+            try {
+                transitionLock.withLock {
+                    ShizukuBridge.stopDisplay(displayId)
+                        .onSuccess {
+                            activity.startService(
+                                Intent(activity, DisplayKeepAliveService::class.java)
+                                    .setAction(DisplayKeepAliveService.ACTION_STOP_SESSION)
+                                    .putExtra(DisplayKeepAliveService.EXTRA_DISPLAY_ID, displayId),
+                            )
+                            sessions.removeAll { it.displayId == displayId }
+                            ServiceEventLog.append(activity, "Stopped virtual display $displayId.")
+                        }
+                        .onFailure {
+                            errorMessage = "Could not stop session: ${it.message}"
+                            sessions.indexOfFirst { current -> current.displayId == displayId }
+                                .takeIf { it >= 0 }
+                                ?.let { sessions[it] = sessions[it].copy(displayAlive = true) }
+                        }
                 }
-                .onFailure {
-                    errorMessage = "Could not stop session: ${it.message}"
-                }
+            } finally {
+                stoppingDisplayIds.remove(displayId)
+            }
         }
     }
 
@@ -1258,7 +1970,6 @@ private fun Dashboard(activity: MainActivity) {
                                     ),
                             )
                             sessions.removeAll { it.displayId == session.displayId }
-                            SessionStore.remove(activity, session.displayId)
                         }
                         .onFailure {
                             errorMessage = "Could not stop empty display ${session.displayId}: ${it.message}"
@@ -1268,172 +1979,208 @@ private fun Dashboard(activity: MainActivity) {
     }
 
     fun setSaverEnabled(displayId: Int, enabled: Boolean) {
+        if (stoppingDisplayIds[displayId] == true) return
         val operationVersion = synchronized(saverOperationVersions) {
             ((saverOperationVersions[displayId] ?: 0) + 1).also {
                 saverOperationVersions[displayId] = it
             }
         }
+        val transitionLock = synchronized(saverTransitionLocks) {
+            saverTransitionLocks.getOrPut(displayId) { Mutex() }
+        }
         scope.launch {
-            val currentIndex = sessions.indexOfFirst { it.displayId == displayId }
-            if (currentIndex < 0) return@launch
-            var current = sessions[currentIndex]
-            val interval = saverOutputIntervalMs
-            suspend fun restoreResolution(session: ActiveDisplay): Boolean {
-                val originalWidth = session.originalWidth ?: return true
-                val originalHeight = session.originalHeight ?: return true
-                val originalDensity = session.originalDensity ?: return true
-                val result = ShizukuBridge.resizeDisplay(
-                    session.displayId,
-                    originalWidth,
-                    originalHeight,
-                    originalDensity,
-                )
-                result.onFailure {
-                    errorMessage = "Could not restore display ${session.displayId} resolution: ${it.message}"
-                }
-                result.onSuccess {
-                    val index = sessions.indexOfFirst { it.displayId == session.displayId }
-                    if (index >= 0) {
-                        current = sessions[index].copy(
-                            width = originalWidth,
-                            height = originalHeight,
-                            density = originalDensity,
-                            originalWidth = null,
-                            originalHeight = null,
-                            originalDensity = null,
-                        )
-                        sessions[index] = current
-                        persistSession(session.displayId)
+            transitionLock.lock()
+            var transitionLockHeld = true
+            try {
+                if (synchronized(saverOperationVersions) {
+                        saverOperationVersions[displayId] != operationVersion
                     }
+                ) return@launch
+                val currentIndex = sessions.indexOfFirst { it.displayId == displayId }
+                if (currentIndex < 0) return@launch
+                var current = sessions[currentIndex]
+                val interval = saverOutputIntervalMs
+                suspend fun restoreResolution(session: ActiveDisplay): Boolean {
+                    val originalWidth = session.originalWidth ?: return true
+                    val originalHeight = session.originalHeight ?: return true
+                    val originalDensity = session.originalDensity ?: return true
+                    val result = ShizukuBridge.resizeDisplay(
+                        session.displayId,
+                        originalWidth,
+                        originalHeight,
+                        originalDensity,
+                    )
+                    result.onFailure {
+                        errorMessage = "Could not restore display ${session.displayId} resolution: ${it.message}"
+                    }
+                    result.onSuccess {
+                        val index = sessions.indexOfFirst { it.displayId == session.displayId }
+                        if (index >= 0) {
+                            current = sessions[index].copy(
+                                width = originalWidth,
+                                height = originalHeight,
+                                density = originalDensity,
+                                originalWidth = null,
+                                originalHeight = null,
+                                originalDensity = null,
+                            )
+                            sessions[index] = current
+                            persistSession(session.displayId)
+                        }
+                    }
+                    return result.isSuccess
                 }
-                return result.isSuccess
-            }
 
-            if (!enabled) {
-                ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
+                if (!enabled) {
+                    ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
+                        .onFailure {
+                            errorMessage = "Could not disable Saver: ${it.message}"
+                            return@launch
+                        }
+                    if (!restoreResolution(current)) return@launch
+                    current = current.copy(saverEnabled = false, outputIntervalMs = interval)
+                    current = syncDisplayResolution(current, saverEnabled = false) ?: return@launch
+                    sessions[currentIndex] = current
+                    persistSession(displayId)
+                    ServiceEventLog.append(activity, "Saver disabled for display $displayId.")
+                    return@launch
+                }
+
+                val packageName = current.app.packageName
+                val normalResolution = DisplayResolution(
+                    current.originalWidth ?: current.width,
+                    current.originalHeight ?: current.height,
+                    current.originalDensity ?: current.density,
+                )
+                ShizukuBridge.setSaverOutputPacing(displayId, true, interval)
                     .onFailure {
-                        errorMessage = "Could not disable Saver: ${it.message}"
+                        errorMessage = "Could not enable Saver: ${it.message}"
+                        ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
+                        restoreResolution(current)
                         return@launch
                     }
-                if (!restoreResolution(current)) return@launch
-                current = current.copy(saverEnabled = false, outputIntervalMs = interval)
-                current = syncDisplayResolution(current, saverEnabled = false) ?: return@launch
-                sessions[currentIndex] = current
-                persistSession(displayId)
-                ServiceEventLog.append(activity, "Saver disabled for display $displayId.")
-                return@launch
-            }
-
-            val packageName = current.app.packageName
-            val normalResolution = DisplayResolution(
-                current.originalWidth ?: current.width,
-                current.originalHeight ?: current.height,
-                current.originalDensity ?: current.density,
-            )
-            ShizukuBridge.setSaverOutputPacing(displayId, true, interval)
-                .onFailure {
-                    errorMessage = "Could not enable Saver: ${it.message}"
+                current = syncDisplayResolution(current, saverEnabled = true) ?: run {
                     ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
                     restoreResolution(current)
                     return@launch
                 }
-            current = syncDisplayResolution(current, saverEnabled = true) ?: run {
-                ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
-                restoreResolution(current)
-                return@launch
-            }
-            val changedResolution = current.originalWidth != null
-            val enabledSession = current.copy(
-                saverEnabled = true,
-                outputIntervalMs = interval,
-            )
-            val enabledIndex = sessions.indexOfFirst { it.displayId == displayId }
-            if (enabledIndex >= 0) sessions[enabledIndex] = enabledSession
-            persistSession(displayId)
-            ServiceEventLog.append(activity, buildString {
-                append("Saver enabled for display $displayId at ")
-                append("${current.width}x${current.height} @ ${current.density} dpi; output interval=${interval}ms.")
-                if (changedResolution) append(" Normal size ${normalResolution.width}x${normalResolution.height} restored when Saver ends.")
-                else if (reduceResolutionInSaver && packageName in
-                    settings.getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
-                ) append(" Resolution reduction was skipped because this app is marked incompatible.")
-                else if (reduceResolutionInSaver) append(" Display is already at the smallest supported resolution.")
-            })
+                val changedResolution = current.originalWidth != null
+                val enabledSession = current.copy(
+                    saverEnabled = true,
+                    outputIntervalMs = interval,
+                )
+                val enabledIndex = sessions.indexOfFirst { it.displayId == displayId }
+                if (enabledIndex >= 0) sessions[enabledIndex] = enabledSession
+                persistSession(displayId)
+                ServiceEventLog.append(activity, buildString {
+                    append("Saver enabled for display $displayId at ")
+                    append("${current.width}x${current.height} @ ${current.density} dpi; output interval=${interval}ms.")
+                    if (changedResolution) append(" Normal size ${normalResolution.width}x${normalResolution.height} restored when Saver ends.")
+                    else if (reduceResolutionInSaver && packageName in
+                        settings.getStringSet("saver_resize_incompatible_packages", emptySet()).orEmpty()
+                    ) append(" Resolution reduction was skipped because this app is marked incompatible.")
+                    else if (reduceResolutionInSaver) append(" Display is already at the smallest supported resolution.")
+                })
 
-            suspend fun verifySaverAndRevertIfNeeded(reason: String): Boolean {
-                if (synchronized(saverOperationVersions) {
-                        saverOperationVersions[displayId] != operationVersion
-                    }
-                ) return false
-                val latest = sessions.firstOrNull { it.displayId == displayId } ?: return false
-                if (!latest.saverEnabled ||
-                    latest.hostedApps.none { it.state == HostedAppState.RUNNING }
-                ) return false
-                val metrics = ShizukuBridge.getPerformanceMetrics(displayId).getOrNull()
-                    ?.let { raw ->
-                        runCatching {
-                            JSONObject(raw).let { json ->
-                                if (json.optBoolean("hostedAppResumeKnown", false)) {
-                                    json.optBoolean("hostedAppResumed", false)
-                                } else {
-                                    null
-                                }
+                transitionLock.unlock()
+                transitionLockHeld = false
+                suspend fun verifySaverAndRevertIfNeeded(reason: String): Boolean {
+                    transitionLock.lock()
+                    try {
+                        if (synchronized(saverOperationVersions) {
+                                saverOperationVersions[displayId] != operationVersion
                             }
-                        }.getOrNull()
+                        ) return false
+                        val latest = sessions.firstOrNull { it.displayId == displayId } ?: return false
+                        if (!latest.saverEnabled ||
+                            latest.hostedApps.none { it.state == HostedAppState.RUNNING }
+                        ) return false
+                        val metrics = ShizukuBridge.getPerformanceMetrics(displayId).getOrNull()
+                            ?.let { raw ->
+                                runCatching {
+                                    JSONObject(raw).let { json ->
+                                        if (json.optBoolean("hostedAppResumeKnown", false)) {
+                                            json.optBoolean("hostedAppResumed", false)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }.getOrNull()
+                            }
+                        if (metrics == null) {
+                            ServiceEventLog.append(activity, "Could not verify hosted-app resumed state for display $displayId.")
+                            return false
+                        }
+                        if (metrics) return false
+                        if (synchronized(saverOperationVersions) {
+                                saverOperationVersions[displayId] != operationVersion
+                            }
+                        ) return false
+                        val revertResult = ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
+                        if (revertResult.isFailure) {
+                            errorMessage = "Saver safety revert failed for display $displayId: " +
+                                revertResult.exceptionOrNull()?.message
+                            return false
+                        }
+                        val latestIndex = sessions.indexOfFirst { it.displayId == displayId }
+                        if (latestIndex >= 0) {
+                            sessions[latestIndex] = sessions[latestIndex].copy(saverEnabled = false)
+                            persistSession(displayId)
+                        }
+                        restoreResolution(latest)
+                        if (latest.originalWidth != null) {
+                            val incompatible = settings.getStringSet("saver_resize_incompatible_packages", emptySet())
+                                .orEmpty().toMutableSet() + latest.app.packageName
+                            settings.edit().putStringSet("saver_resize_incompatible_packages", incompatible).apply()
+                        }
+                        ServiceEventLog.append(activity, "Saver reverted: $reason (display $displayId).")
+                        return true
+                    } finally {
+                        transitionLock.unlock()
                     }
-                if (metrics == null) {
-                    ServiceEventLog.append(activity, "Could not verify hosted-app resumed state for display $displayId.")
-                    return false
                 }
-                if (metrics) return false
-                if (synchronized(saverOperationVersions) {
-                        saverOperationVersions[displayId] != operationVersion
-                    }
-                ) return false
-                val revertResult = ShizukuBridge.setSaverOutputPacing(displayId, false, interval)
-                if (revertResult.isFailure) {
-                    errorMessage = "Saver safety revert failed for display $displayId: " +
-                        revertResult.exceptionOrNull()?.message
-                    return false
-                }
-                val latestIndex = sessions.indexOfFirst { it.displayId == displayId }
-                if (latestIndex >= 0) {
-                    sessions[latestIndex] = sessions[latestIndex].copy(saverEnabled = false)
-                    persistSession(displayId)
-                }
-                restoreResolution(latest)
-                if (latest.originalWidth != null) {
-                    val incompatible = settings.getStringSet("saver_resize_incompatible_packages", emptySet())
-                        .orEmpty().toMutableSet() + latest.app.packageName
-                    settings.edit().putStringSet("saver_resize_incompatible_packages", incompatible).apply()
-                }
-                ServiceEventLog.append(activity, "Saver reverted: $reason (display $displayId).")
-                return true
-            }
 
-            val resolutionChanged = current.originalWidth != null
-            val checks = SaverDomain.safetyCheckDelaysMs(resolutionChanged)
-            checks.forEachIndexed { index, delayMs ->
-                delay(delayMs)
-                val reason = when {
-                    resolutionChanged -> "hosted app was not resumed 15 seconds after resolution change"
-                    index == 0 -> "hosted app was not resumed after 5 seconds"
-                    else -> "hosted app was not resumed after 10 seconds"
+                val resolutionChanged = current.originalWidth != null
+                val checks = SaverDomain.safetyCheckDelaysMs(resolutionChanged)
+                checks.forEachIndexed { index, delayMs ->
+                    delay(delayMs)
+                    if (synchronized(saverOperationVersions) {
+                            saverOperationVersions[displayId] != operationVersion
+                        }
+                    ) return@launch
+                    val reason = when {
+                        resolutionChanged -> "hosted app was not resumed 15 seconds after resolution change"
+                        index == 0 -> "hosted app was not resumed after 5 seconds"
+                        else -> "hosted app was not resumed after 10 seconds"
+                    }
+                    if (verifySaverAndRevertIfNeeded(reason)) return@launch
                 }
-                if (verifySaverAndRevertIfNeeded(reason)) return@launch
+            } finally {
+                if (transitionLockHeld) transitionLock.unlock()
             }
         }
     }
 
     fun requestSaverToggle(session: ActiveDisplay, enabled: Boolean) {
-        if (!enabled && session.guardSaverEnabled && !session.saverEnabled) {
+        val guardSaverKey = guardSaverPreferenceKey(session.displayId)
+        val manuallyDisabledKey = guardSaverManuallyDisabledPreferenceKey(session.displayId)
+        val guardSaverActive = session.guardSaverEnabled || settings.getBoolean(guardSaverKey, false)
+        if (SaverDomain.shouldManuallyDisableGuardSaver(enabled, guardSaverActive)) {
+            settings.edit()
+                .putBoolean(manuallyDisabledKey, true)
+                .remove(guardSaverKey)
+                .apply()
+            val index = sessions.indexOfFirst { it.displayId == session.displayId }
+            if (index >= 0) sessions[index] = sessions[index].copy(guardSaverEnabled = false)
+            if (session.saverEnabled) {
+                setSaverEnabled(session.displayId, false)
+                ServiceEventLog.append(
+                    activity,
+                    "User disabled Saver while AFK guard Saver was active for display ${session.displayId}.",
+                )
+                return
+            }
             scope.launch {
-                val guardSaverKey = guardSaverPreferenceKey(session.displayId)
-                val manuallyDisabledKey = guardSaverManuallyDisabledPreferenceKey(session.displayId)
-                settings.edit()
-                    .putBoolean(manuallyDisabledKey, true)
-                    .remove(guardSaverKey)
-                    .apply()
                 ShizukuBridge.setSaverOutputPacing(
                     session.displayId,
                     false,
@@ -1443,6 +2190,10 @@ private fun Dashboard(activity: MainActivity) {
                         .remove(manuallyDisabledKey)
                         .putBoolean(guardSaverKey, true)
                         .apply()
+                    val failedIndex = sessions.indexOfFirst { it.displayId == session.displayId }
+                    if (failedIndex >= 0) {
+                        sessions[failedIndex] = sessions[failedIndex].copy(guardSaverEnabled = true)
+                    }
                     errorMessage = "Could not disable AFK guard Saver: ${it.message}"
                     return@launch
                 }
@@ -1552,27 +2303,16 @@ private fun Dashboard(activity: MainActivity) {
         }
     }
 
-    fun openViewer(session: ActiveDisplay, startDimmed: Boolean = false) {
+    fun openViewer(session: ActiveDisplay, startScreenOff: Boolean = false) {
+        val useNormalResolution = session.saverEnabled && returnToNormalInViewer
         val intent = Intent(activity, DisplayViewerActivity::class.java)
             .putExtra(DisplayViewerActivity.EXTRA_DISPLAY_ID, session.displayId)
             .putExtra(DisplayViewerActivity.EXTRA_PACKAGE, session.app.packageName)
-            .putExtra(DisplayViewerActivity.EXTRA_WIDTH, session.width)
-            .putExtra(DisplayViewerActivity.EXTRA_HEIGHT, session.height)
-            .putExtra(DisplayViewerActivity.EXTRA_DENSITY, session.density)
-            .putExtra(DisplayViewerActivity.EXTRA_SAVER_OUTPUT_INTERVAL, session.outputIntervalMs)
-            .putExtra(DisplayViewerActivity.EXTRA_START_DIMMED, startDimmed)
-        if (session.saverEnabled && returnToNormalInViewer) {
-            scope.launch {
-                ShizukuBridge.setSaverOutputPacing(session.displayId, false, session.outputIntervalMs)
-                    .onFailure {
-                        errorMessage = "Could not temporarily return display to Normal: ${it.message}"
-                        return@launch
-                    }
-                activity.startActivity(intent)
-            }
-        } else {
-            activity.startActivity(intent)
-        }
+            .putExtra(DisplayViewerActivity.EXTRA_WIDTH, if (useNormalResolution) session.originalWidth ?: session.width else session.width)
+            .putExtra(DisplayViewerActivity.EXTRA_HEIGHT, if (useNormalResolution) session.originalHeight ?: session.height else session.height)
+            .putExtra(DisplayViewerActivity.EXTRA_DENSITY, if (useNormalResolution) session.originalDensity ?: session.density else session.density)
+            .putExtra(DisplayViewerActivity.EXTRA_START_SCREEN_OFF, startScreenOff)
+        activity.startActivity(intent)
     }
 
     Scaffold(
@@ -1581,7 +2321,7 @@ private fun Dashboard(activity: MainActivity) {
             Column {
                 HorizontalDivider(
                     thickness = AfkBorders.hairlineWidth,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.hairlineAlpha),
+                    color = MaterialTheme.colorScheme.outlineVariant,
                 )
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -1650,7 +2390,7 @@ private fun Dashboard(activity: MainActivity) {
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .border(
                                 AfkBorders.hairlineWidth,
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = AfkBorders.previewAlpha),
+                                MaterialTheme.colorScheme.outlineVariant,
                                 RoundedCornerShape(AfkRadii.small),
                             )
                             .clickable(role = Role.Button) {
@@ -1661,9 +2401,9 @@ private fun Dashboard(activity: MainActivity) {
                                 }
                             }
                             .semantics { contentDescription = "Jump to latest" }
-                            .padding(horizontal = AfkSpacing.x3 + 2.dp),
+                            .padding(horizontal = AfkSpacing.x3),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x1),
                     ) {
                         AfkIcon(R.drawable.ic_arrow_down, null, size = 16.dp)
                         Text("Latest", style = MaterialTheme.typography.labelLarge)
@@ -1707,7 +2447,7 @@ private fun Dashboard(activity: MainActivity) {
                         ) {
                             AfkStatusDot(
                                 if (backendReady) {
-                                    semanticStatusColor(AppColors.success, AppColors.successLight)
+                                    semanticStatusColor(AppColors.success, AppColors.successOnLightSurface)
                                 } else {
                                     MaterialTheme.colorScheme.error
                                 },
@@ -1772,7 +2512,7 @@ private fun Dashboard(activity: MainActivity) {
                             onClick = {
                                 val all = "$eventLog\n${formatDiagnosticLog(backendLog)}\n$crashLog"
                                 activity.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("AFK Screen logs", all))
+                                    .setPrimaryClip(ClipData.newPlainText("VScreen logs", all))
                                 Toast.makeText(activity, "Logs copied", Toast.LENGTH_SHORT).show()
                             },
                         )
@@ -1786,7 +2526,7 @@ private fun Dashboard(activity: MainActivity) {
                                         Intent(Intent.ACTION_SEND)
                                             .setType("text/plain")
                                             .putExtra(Intent.EXTRA_TEXT, all),
-                                        "Share AFK Screen logs",
+                                        "Share VScreen logs",
                                     ),
                                 )
                             },
@@ -1974,7 +2714,7 @@ private fun Dashboard(activity: MainActivity) {
                                             title = entry.title,
                                             shape = segmentShape(index, setupItems.size),
                                             leading = {
-                                                AfkStatusDot(semanticStatusColor(AppColors.warning, AppColors.warningLight))
+                                                AfkStatusDot(semanticStatusColor(AppColors.warning, AppColors.warningOnLightSurface))
                                             },
                                             trailing = {
                                                 Button(onClick = entry.onAction, variant = AfkButtonVariant.TEXT) {
@@ -2106,7 +2846,7 @@ private fun Dashboard(activity: MainActivity) {
                                 resourceUsageJson = ""
                                 resourceUsageDisplayId = session.displayId
                             },
-                            onDimScreen = { openViewer(session, startDimmed = true) },
+                            onScreenOff = { openViewer(session, startScreenOff = true) },
                             onScreenshot = {
                                 scope.launch {
                                     ShizukuBridge.captureScreenshot(session.displayId)
@@ -2310,7 +3050,7 @@ private fun Dashboard(activity: MainActivity) {
                                     activity.getSystemService(ClipboardManager::class.java)
                                         .setPrimaryClip(
                                             ClipData.newPlainText(
-                                                "AFK Screen log entry",
+                                                "VScreen log entry",
                                                 copyTextForGroup(group),
                                             ),
                                         )
@@ -2326,7 +3066,7 @@ private fun Dashboard(activity: MainActivity) {
     errorMessage?.let { message ->
         AfkAlertDialog(
             onDismissRequest = { errorMessage = null },
-            title = { Text("AFK Screen") },
+            title = { Text("VScreen") },
             text = { Text(message) },
             confirmButton = { Button(onClick = { errorMessage = null }) { Text("OK") } },
         )
@@ -2572,7 +3312,7 @@ private fun Dashboard(activity: MainActivity) {
                 Column(verticalArrangement = Arrangement.spacedBy(AfkSpacing.x2)) {
                     Text(
                         "Changing display size can cause some hosted apps to recreate or restart. " +
-                            "AFK Screen will restore the exact original size when Saver is turned off and " +
+                            "VScreen will restore the exact original size when Saver is turned off and " +
                             "will automatically revert if the hosted app is no longer resumed.",
                     )
                     Text("Current display: ${session.width} × ${session.height} @ ${session.density} dpi")
@@ -2655,7 +3395,6 @@ private fun Dashboard(activity: MainActivity) {
                         displayIds.forEach { displayId ->
                             ShizukuBridge.stopDisplay(displayId)
                                 .onSuccess {
-                                    SessionStore.remove(activity, displayId)
                                     activity.startService(
                                         Intent(activity, DisplayKeepAliveService::class.java)
                                             .setAction(DisplayKeepAliveService.ACTION_STOP_SESSION)
@@ -2910,7 +3649,7 @@ private fun Dashboard(activity: MainActivity) {
     editingProfile?.let { profile ->
         AfkAlertDialog(
             onDismissRequest = { editingProfile = null },
-            title = { Text("Profile schedule") },
+            title = { Text("Profile settings") },
             text = {
                 Column(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -3004,6 +3743,133 @@ private fun Dashboard(activity: MainActivity) {
                             profileAutoStopHoursDraft = it.removeSuffix(" h").toIntOrNull() ?: 0
                         },
                     )
+                    AfkSectionHeader("Resource saver")
+                    val gameModeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    val compactionSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    val standbySupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    val resourceSaverStatus = remember(activity) { ResourceSaverController(activity) }
+                    LaunchedEffect(profile.packageName) {
+                        while (true) {
+                            delay(5_000)
+                            resourceStatusRefresh++
+                        }
+                    }
+                    val gameModeStatus = remember(profile.packageName, resourceStatusRefresh) {
+                        resourceSaverStatus.status(profile.packageName, "game_mode")
+                    }
+                    val compactionStatus = remember(profile.packageName, resourceStatusRefresh) {
+                        resourceSaverStatus.status(profile.packageName, "compaction")
+                    }
+                    val standbyStatus = remember(profile.packageName, resourceStatusRefresh) {
+                        resourceSaverStatus.status(profile.packageName, "standby")
+                    }
+                    SettingToggleRow(
+                        title = "Android Game Mode",
+                        supporting = if (gameModeSupported) {
+                            "Only works for games that support Android Game Mode."
+                        } else {
+                            "Requires Android 12 or newer."
+                        },
+                        checked = resourceSaverDraft.gameModeEnabled,
+                        enabled = gameModeSupported,
+                        onCheckedChange = {
+                            resourceSaverDraft = resourceSaverDraft.copy(gameModeEnabled = it)
+                        },
+                    )
+                    SettingNote(
+                        gameModeStatus.ifBlank { "No Game Mode result for this session yet." },
+                    )
+                    if (gameModeSupported && resourceSaverDraft.gameModeEnabled) {
+                        SettingOptionRow(
+                            title = "Game Mode downscale",
+                            options = ResourceSaverDomain.downscaleValues.map { "${it}×" },
+                            selected = "${resourceSaverDraft.downscale}×",
+                            onSelected = { value ->
+                                resourceSaverDraft = resourceSaverDraft.copy(
+                                    downscale = value.removeSuffix("×").toFloatOrNull() ?: 0.5f,
+                                )
+                            },
+                        )
+                        SettingOptionRow(
+                            title = "Game Mode frame rate",
+                            options = ResourceSaverDomain.fpsValues.map { "$it fps" },
+                            selected = "${resourceSaverDraft.fps} fps",
+                            onSelected = { value ->
+                                resourceSaverDraft = resourceSaverDraft.copy(
+                                    fps = value.removeSuffix(" fps").toIntOrNull() ?: 30,
+                                )
+                            },
+                        )
+                    } else {
+                        SettingNote("Downscale and FPS are available when Android Game Mode is enabled.")
+                    }
+                    SettingToggleRow(
+                        title = "Memory compaction",
+                        supporting = if (compactionSupported) {
+                            "May cause brief stutter; only runs while the viewer is closed and the device screen is off."
+                        } else {
+                            "Requires Android 11 or newer."
+                        },
+                        checked = resourceSaverDraft.compactionEnabled,
+                        enabled = compactionSupported,
+                        onCheckedChange = {
+                            resourceSaverDraft = resourceSaverDraft.copy(compactionEnabled = it)
+                        },
+                    )
+                    SettingNote(
+                        compactionStatus.ifBlank { "No compaction result for this session yet." },
+                    )
+                    if (compactionSupported && resourceSaverDraft.compactionEnabled) {
+                        SettingOptionRow(
+                            title = "Compaction interval",
+                            options = listOf("Off", "5 min", "10 min", "30 min"),
+                            selected = if (resourceSaverDraft.compactionIntervalMinutes == 0) {
+                                "Off"
+                            } else {
+                                "${resourceSaverDraft.compactionIntervalMinutes} min"
+                            },
+                            onSelected = { value ->
+                                resourceSaverDraft = resourceSaverDraft.copy(
+                                    compactionEnabled = value != "Off",
+                                    compactionIntervalMinutes = value.removeSuffix(" min").toIntOrNull() ?: 0,
+                                )
+                            },
+                        )
+                    }
+                    SettingToggleRow(
+                        title = "Rare standby bucket",
+                        supporting = if (standbySupported) {
+                            "Limits background activity only, not the game's CPU use. Rare can delay notifications."
+                        } else {
+                            "Requires Android 9 or newer. Rare can delay notifications."
+                        },
+                        checked = resourceSaverDraft.standbyBucketEnabled,
+                        enabled = standbySupported,
+                        onCheckedChange = {
+                            resourceSaverDraft = resourceSaverDraft.copy(standbyBucketEnabled = it)
+                        },
+                    )
+                    SettingNote(
+                        standbyStatus.ifBlank { "No standby-bucket result for this session yet." },
+                    )
+                    if (profile.packageName == "com.roblox.client") {
+                        SettingActionRow(
+                            title = "Apply Roblox preset",
+                            onClick = {
+                                resourceSaverDraft = ResourceSaverSettings(
+                                    gameModeEnabled = true,
+                                    downscale = 0.5f,
+                                    fps = 30,
+                                    compactionEnabled = true,
+                                    compactionIntervalMinutes = 10,
+                                    standbyBucketEnabled = false,
+                                )
+                            },
+                        )
+                        SettingNote(
+                            "The preset only changes this profile. Game Mode may be ignored by Roblox or the device.",
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -3035,6 +3901,7 @@ private fun Dashboard(activity: MainActivity) {
                                     maintenanceStartTime = profileMaintenanceStartDraft.trim().takeIf(String::isNotEmpty),
                                     maintenanceEndTime = profileMaintenanceEndDraft.trim().takeIf(String::isNotEmpty),
                                 ),
+                                resourceSaver = ResourceSaverDomain.normalized(resourceSaverDraft),
                             )
                             scope.launch {
                                 try {
@@ -3053,7 +3920,7 @@ private fun Dashboard(activity: MainActivity) {
                                         errorMessage = "Profile saved, but schedule registration failed: ${it.message}"
                                     }
                                 } catch (error: Exception) {
-                                    errorMessage = "Could not save profile schedule: ${error.message}"
+                                    errorMessage = "Could not save profile settings: ${error.message}"
                                 }
                             }
                         }
@@ -3122,31 +3989,13 @@ private fun Dashboard(activity: MainActivity) {
                                             else -> AppThemeMode.DARK
                                         }
                                         activity.updateAppearance(
-                                            AppearanceSettings(themeMode, pureBlack, dynamicColor),
+                                            activity.appearanceSettings.copy(mode = themeMode),
                                         )
                                     },
                                 )
-                                SettingToggleRow(
-                                    title = "Pure black (AMOLED)",
-                                    supporting = "Use true black backgrounds in dark theme.",
-                                    checked = pureBlack,
-                                    onCheckedChange = {
-                                        pureBlack = it
-                                        activity.updateAppearance(
-                                            AppearanceSettings(themeMode, pureBlack, dynamicColor),
-                                        )
-                                    },
-                                )
-                                SettingToggleRow(
-                                    title = "Dynamic color",
-                                    supporting = "Use colors from your device wallpaper.",
-                                    checked = dynamicColor,
-                                    onCheckedChange = {
-                                        dynamicColor = it
-                                        activity.updateAppearance(
-                                            AppearanceSettings(themeMode, pureBlack, dynamicColor),
-                                        )
-                                    },
+                                SettingNote(
+                                    "VScreen uses its accessible evergreen palette in both themes. " +
+                                        "Older pure-black and wallpaper-color preferences are retained but no longer applied.",
                                 )
                             }
                         }
@@ -3262,15 +4111,9 @@ private fun Dashboard(activity: MainActivity) {
                                         settings.edit().putBoolean("slow_background_checks_in_saver", it).apply()
                                     },
                                 )
-                                SettingToggleRow(
-                                    title = "Enable Doze when Saver is active",
-                                    supporting = "Force Android into Doze while any session is in Saver, including Dim-triggered Saver.",
-                                    checked = enableSaverDoze,
-                                    onCheckedChange = {
-                                        enableSaverDoze = it
-                                        settings.edit().putBoolean("enable_saver_doze", it).apply()
-                                        refreshSaverBackgroundPolicy()
-                                    },
+                                SettingNote(
+                                    "VScreen does not force device-wide Doze or change the Doze whitelist from Saver. " +
+                                        "Forcing idle affects the whole device and cannot be safely owned or restored after a service restart.",
                                 )
                                 SettingToggleRow(
                                     title = "Force-stop apps during Saver",
@@ -3340,9 +4183,9 @@ private fun Dashboard(activity: MainActivity) {
                                 )
                                 SettingNote(
                                     if (saverForceStopMode == SaverAppSelectionMode.WHITELIST) {
-                                        "The picker mode and automatic background mode are additive. Whitelist mode stops every installed app not selected above, but only when the list is non-empty. Blacklist mode stops only selected apps. Automatic mode adds background user apps; system apps are only affected by the picker. PocketScreen, foreground apps, and apps hosted in active sessions are protected."
+                                        "The picker mode and automatic background mode are additive. Whitelist mode stops every installed app not selected above, but only when the list is non-empty. Blacklist mode stops only selected apps. Automatic mode adds background user apps; system apps are only affected by the picker. VScreen, foreground apps, and apps hosted in active sessions are protected."
                                     } else {
-                                        "The picker mode and automatic background mode are additive. Blacklist mode stops only selected apps; an empty selection stops nothing unless automatic mode is enabled. Automatic mode adds background user apps; system apps are only affected by the picker. PocketScreen, foreground apps, and apps hosted in active sessions are protected."
+                                        "The picker mode and automatic background mode are additive. Blacklist mode stops only selected apps; an empty selection stops nothing unless automatic mode is enabled. Automatic mode adds background user apps; system apps are only affected by the picker. VScreen, foreground apps, and apps hosted in active sessions are protected."
                                     },
                                 )
                                 SettingOptionRow(
@@ -3485,7 +4328,7 @@ private fun Dashboard(activity: MainActivity) {
                                             Button(
                                                 onClick = { editProfileSchedule(profile) },
                                                 variant = AfkButtonVariant.TEXT,
-                                            ) { Text("Schedule") }
+                                            ) { Text("Settings") }
                                             Button(
                                                 onClick = {
                                                     scope.launch {
@@ -3739,7 +4582,7 @@ private fun Dashboard(activity: MainActivity) {
                         item {
                             SettingsSection("Tools") {
                                 SettingOptionRow(
-                                    title = "PocketScreen refresh rate",
+                                    title = "VScreen refresh rate",
                                     options = listOf("Auto", "30 Hz", "60 Hz", "90 Hz", "120 Hz", "144 Hz"),
                                     selected = if (pocketRefreshHz == 0) "Auto" else "$pocketRefreshHz Hz",
                                     onSelected = { value ->
@@ -3749,7 +4592,7 @@ private fun Dashboard(activity: MainActivity) {
                                 )
                                 SettingToggleRow(
                                     title = "Show memory and CPU stats",
-                                    supporting = "Display PocketScreen-style process metrics when available.",
+                                    supporting = "Display VScreen process metrics when available.",
                                     checked = pocketShowStats,
                                     onCheckedChange = {
                                         pocketShowStats = it
@@ -3769,20 +4612,12 @@ private fun Dashboard(activity: MainActivity) {
                                     title = if (diagnosticsLoading) "Running diagnostics…" else "Run diagnostics",
                                     enabled = !diagnosticsLoading,
                                     onClick = {
-                                        diagnosticsLoading = true
+                                        diagnosticsText = ""
+                                        diagnosticsChecks = emptyList()
+                                        diagnosticFiles = emptyList()
+                                        selectedDiagnosticCategory = DiagnosticCategory.DEVICE_INFO
+                                        selectedDiagnosticApp = null
                                         showDiagnostics = true
-                                        scope.launch {
-                                            val spec = selectedResolution
-                                            diagnosticsText = ShizukuBridge.runDiagnostics(
-                                                spec.width,
-                                                spec.height,
-                                                spec.density,
-                                            ).onFailure {
-                                                ServiceEventLog.append(activity, "Diagnostics failed: ${it.message}")
-                                                diagnosticsText = "Diagnostics couldn't run. Check the Logs tab."
-                                            }.getOrNull().orEmpty()
-                                            diagnosticsLoading = false
-                                        }
                                     },
                                 )
                             }
@@ -3948,7 +4783,7 @@ private fun Dashboard(activity: MainActivity) {
                         }
                     }
                     Text(
-                        "Force-stopped apps stay stopped after Saver ends. PocketScreen and apps hosted in active sessions are always protected.",
+                        "Force-stopped apps stay stopped after Saver ends. VScreen and apps hosted in active sessions are always protected.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -3981,7 +4816,7 @@ private fun Dashboard(activity: MainActivity) {
             onDismissRequest = { showBatteryGuide = false },
             title = { Text("Xiaomi / HyperOS keep-alive") },
             text = {
-                Text("Enable AFK Screen under Autostart, then set Battery saver to No restrictions.")
+                Text("Enable VScreen under Autostart, then set Battery saver to No restrictions.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -4090,9 +4925,6 @@ private fun Dashboard(activity: MainActivity) {
     }
 
     if (showDiagnostics) {
-        val diagnostics = remember(diagnosticsText, shizukuState) {
-            diagnosticRows(diagnosticsText, shizukuState)
-        }
         ModalBottomSheet(
             onDismissRequest = { showDiagnostics = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -4106,42 +4938,90 @@ private fun Dashboard(activity: MainActivity) {
             ) {
                 Text("Diagnostics", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    if (diagnosticsLoading) "Checking backend and display health…" else "Backend and display status",
+                    "Run one category at a time; each category gets its own report in VScreen/Diagnostics.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                SettingsSection("Performance") {
-                    if (performanceDisplayIds.isEmpty()) {
-                        Text("No displays running.")
-                    } else {
-                        performanceDisplayIds.forEach { id ->
-                            val metrics = runCatching { JSONObject(performanceMetrics[id].orEmpty()) }.getOrNull()
-                            val frameRate = metrics?.optDouble("framesPerSecond5s")?.let { "%.1f".format(it) }
-                                ?: "Measuring…"
-                            val wakeRate = metrics?.optDouble("consumerWakeupsPerSecond5s")
-                                ?.let { "%.1f".format(it) } ?: "—"
-                            val bufferBytes = metrics?.optLong("estimatedBufferBytes")
-                            val hostedAppResumed = if (metrics != null &&
-                                metrics.optBoolean("hostedAppResumeKnown")
-                            ) {
-                                if (metrics.optBoolean("hostedAppResumed")) "Hosted app resumed" else "Hosted app not resumed"
-                            } else {
-                                "Hosted app state unknown"
-                            }
-                            Text(
-                                "Display $id · $frameRate acquired fps · $wakeRate consumer wakes/s · " +
-                                    "${bufferBytes?.let { "%.1f MiB".format(it / (1024.0 * 1024.0)) } ?: "buffer —"} · " +
-                                    hostedAppResumed,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x2),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(selectedDiagnosticApp?.label ?: "No app selected", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            selectedDiagnosticApp?.packageName ?: "Choose an app for AFK-specific checks.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            diagnosticsAppSearch = ""
+                            diagnosticsAppPickerOpen = true
+                        },
+                        enabled = !diagnosticsLoading,
+                    ) { Text("Choose app") }
+                }
+                Text("Categories", style = MaterialTheme.typography.titleMedium)
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 235.dp),
+                    verticalArrangement = Arrangement.spacedBy(AfkSpacing.x1),
+                ) {
+                    items(DiagnosticCategory.entries.toList(), key = { it.name }) { category ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(AfkRadii.segmentedInner))
+                                .clickable(enabled = !diagnosticsLoading) {
+                                    selectedDiagnosticCategory = category
+                                }
+                                .padding(horizontal = AfkSpacing.x2, vertical = AfkSpacing.x1),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = selectedDiagnosticCategory == category,
+                                onClick = { selectedDiagnosticCategory = category },
+                                enabled = !diagnosticsLoading,
                             )
+                            Column(Modifier.weight(1f)) {
+                                Text(category.title, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    category.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
+                }
+                if (selectedDiagnosticCategory == DiagnosticCategory.AFK_SESSION) {
                     Text(
-                        "Frames and consumer wake-ups are rolling 5-second averages. Resumed state is read from " +
-                            "ActivityManager diagnostics and may be unknown if the system dump is unavailable.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "This launches the selected app on a new virtual display and leaves the session running.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AfkSpacing.x2),
+                ) {
+                    Button(
+                        onClick = {
+                            scope.launch { runDiagnosticCategories(listOf(selectedDiagnosticCategory)) }
+                        },
+                        enabled = !diagnosticsLoading &&
+                            (!selectedDiagnosticCategory.requiresApp || selectedDiagnosticApp != null),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Run category") }
+                    Button(
+                        onClick = {
+                            scope.launch { runDiagnosticCategories(DiagnosticCategory.entries) }
+                        },
+                        enabled = !diagnosticsLoading && selectedDiagnosticApp != null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Run all · separate reports") }
+                }
+                if (diagnosticsLoading) {
+                    Text(diagnosticsProgress, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
@@ -4150,31 +5030,41 @@ private fun Dashboard(activity: MainActivity) {
                     if (diagnosticsLoading) {
                         items(3) { AfkLoadingRow() }
                     } else {
-                        items(diagnostics, key = { it.label }) { result ->
+                        items(diagnosticsChecks, key = { "${it.label}:${it.detail}" }) { result ->
+                            val statusColor = when (result.status) {
+                                DiagnosticStatus.PASS ->
+                                    semanticStatusColor(AppColors.success, AppColors.successOnLightSurface)
+                                DiagnosticStatus.FAIL -> MaterialTheme.colorScheme.error
+                                DiagnosticStatus.MANUAL, DiagnosticStatus.UNAVAILABLE ->
+                                    semanticStatusColor(AppColors.warning, AppColors.warningOnLightSurface)
+                                DiagnosticStatus.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             AfkListRow(
-                                title = result.label,
-                                supporting = result.value,
-                                leading = {
-                                    AfkStatusDot(
-                                        if (result.passed) {
-                                            semanticStatusColor(AppColors.success, AppColors.successLight)
-                                        } else {
-                                            MaterialTheme.colorScheme.error
-                                        },
-                                    )
-                                },
+                                title = "${result.status}: ${result.label}",
+                                supporting = result.detail,
+                                leading = { AfkStatusDot(statusColor) },
                             )
                         }
-                        item {
+                        items(diagnosticFiles, key = { it }) { path ->
                             Text(
-                                diagnosticsText,
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(AfkRadii.small))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .padding(AfkSpacing.x3),
-                                fontFamily = FontFamily.Monospace,
+                                "Saved: $path",
+                                Modifier.fillMaxWidth().padding(vertical = AfkSpacing.x1),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                        if (diagnosticsText.isNotBlank()) {
+                            item {
+                                Text(
+                                    diagnosticsText,
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(AfkRadii.small))
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .padding(AfkSpacing.x3),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                     }
                 }
@@ -4187,19 +5077,85 @@ private fun Dashboard(activity: MainActivity) {
                         Text("Close")
                     }
                     Button(onClick = {
-                    activity.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("AFK Screen diagnostics", diagnosticsText))
-                    Toast.makeText(activity, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+                        activity.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("VScreen diagnostics", diagnosticsText))
+                        Toast.makeText(activity, "Diagnostics copied", Toast.LENGTH_SHORT).show()
                     }) { Text("Copy logs") }
                 }
             }
         }
     }
 
+    if (diagnosticsAppPickerOpen) {
+        val matchingApps = apps.filter {
+            diagnosticsAppSearch.isBlank() ||
+                it.label.contains(diagnosticsAppSearch, ignoreCase = true) ||
+                it.packageName.contains(diagnosticsAppSearch, ignoreCase = true)
+        }
+        AfkAlertDialog(
+            onDismissRequest = { diagnosticsAppPickerOpen = false },
+            title = { Text("Choose an app") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(AfkSpacing.x2)) {
+                    OutlinedTextField(
+                        value = diagnosticsAppSearch,
+                        onValueChange = { diagnosticsAppSearch = it },
+                        label = { Text("Search apps") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(
+                        Modifier.fillMaxWidth().heightIn(max = AfkSizes.dialogListMaxHeight),
+                    ) {
+                        if (matchingApps.isEmpty()) {
+                            item {
+                                Text(
+                                    "No launchable apps match this search.",
+                                    Modifier.padding(vertical = AfkSpacing.x3),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        items(matchingApps, key = { it.packageName }) { app ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        selectedDiagnosticApp = app
+                                        diagnosticsAppPickerOpen = false
+                                    }
+                                    .padding(vertical = AfkSpacing.x2),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(app.label)
+                                    Text(
+                                        app.packageName,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                RadioButton(
+                                    selected = selectedDiagnosticApp?.packageName == app.packageName,
+                                    onClick = {
+                                        selectedDiagnosticApp = app
+                                        diagnosticsAppPickerOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { diagnosticsAppPickerOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showAbout) {
         AfkAlertDialog(
             onDismissRequest = { showAbout = false },
-            title = { Text("About AFK Screen") },
+            title = { Text("About VScreen") },
             text = { Text("Version $versionText") },
             confirmButton = { Button(onClick = { showAbout = false }) { Text("Close") } },
         )
@@ -4225,7 +5181,7 @@ private fun SettingsSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(AfkSpacing.x2)) {
         AfkSectionHeader(title, modifier = Modifier.padding(start = AfkSpacing.x4))
-        // Rows draw their own surface with 6 dp corners; clipping the group gives the 20 dp outer corners.
+        // Rows draw their own surface with 8 dp corners; clipping the group gives the 20 dp outer corners.
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(AfkRadii.card)),
             verticalArrangement = Arrangement.spacedBy(AfkSpacing.segmentGap),
@@ -4378,7 +5334,7 @@ private fun SettingStatusRow(
     ) {
         AfkStatusDot(
             color = if (healthy) {
-                semanticStatusColor(AppColors.success, AppColors.successLight)
+                semanticStatusColor(AppColors.success, AppColors.successOnLightSurface)
             } else MaterialTheme.colorScheme.error,
         )
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

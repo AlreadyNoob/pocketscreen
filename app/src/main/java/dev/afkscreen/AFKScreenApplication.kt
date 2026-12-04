@@ -26,13 +26,12 @@ class AFKScreenApplication : Application(), ViewModelStoreOwner {
                 screenScope.launch {
                     ShizukuBridge.initialize(context)
                     SessionStore.read(context).forEach { session ->
-                        val result = ShizukuBridge.executeShellCommand(
-                            "am start --display ${session.displayId} -f 269484032 " +
-                                "-n ${context.packageName}/com.hiderlab.vd.ParkActivity",
-                        )
-                        if (result.isFailure) {
-                            Log.w("AFKScreen.Freeze", "Could not park display ${session.displayId}")
-                        }
+                        val token = ParkActivity.issueLaunchToken(context, session.displayId)
+                        ShizukuBridge.startParkingActivity(session.displayId, token)
+                            .onFailure {
+                                ParkActivity.revokeLaunchToken(context, session.displayId)
+                                Log.w("AFKScreen.Freeze", "Could not park display ${session.displayId}", it)
+                            }
                     }
                 }
             } else if (intent.action == Intent.ACTION_SCREEN_ON) {

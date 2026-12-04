@@ -3,7 +3,9 @@ package dev.afkscreen
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.os.Process
+import androidx.annotation.RequiresApi
 
 class BackendIdentityContext(
     base: Context,
@@ -21,10 +23,19 @@ class BackendIdentityContext(
 
     override fun getOpPackageName(): String = backendPackageName
 
+    @RequiresApi(Build.VERSION_CODES.S)
     override fun getAttributionSource(): AttributionSource =
         AttributionSource.Builder(backendUid)
             .setPackageName(backendPackageName)
             .build()
+
+    fun attributionSummary(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val source = attributionSource
+            "${source.uid}/${source.packageName}"
+        } else {
+            "unavailable on API ${Build.VERSION.SDK_INT}"
+        }
 
     override fun getApplicationContext(): Context = this
 }

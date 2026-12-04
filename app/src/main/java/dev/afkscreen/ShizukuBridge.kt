@@ -77,8 +77,9 @@ object ShizukuBridge {
             isBinding = false
             runCatching { unbindShizukuUserService() }
             mutableState.value = State.Error(
-                "Shizuku permission is granted, but PocketScreen's display service did not start within " +
-                    "${BIND_TIMEOUT_MS / 1_000} seconds. Check Shizuku/OmniShizuku service logs.",
+                "Shizuku permission is granted, but its display service did not connect within " +
+                    "${BIND_TIMEOUT_MS / 1_000} seconds. VScreen did not receive the service binder; " +
+                    "check Shizuku's UserService logs for a startup crash or OEM compatibility issue.",
             )
         }
     }
@@ -415,6 +416,18 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun setViewerActive(displayId: Int, active: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val service = displayService
+                ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
+            service.setViewerActive(displayId, active)
+            Result.success(Unit)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not update viewer state for display $displayId", error)
+            Result.failure(error)
+        }
+    }
+
     suspend fun setViewerKeyboardEnabled(displayId: Int, enabled: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
@@ -699,22 +712,6 @@ object ShizukuBridge {
             }
         }
 
-    suspend fun setViewerDimmedSaver(
-        displayId: Int,
-        enabled: Boolean,
-        intervalMs: Int,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val service = displayService
-                ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
-            service.setViewerDimmedSaver(displayId, enabled, intervalMs)
-            Result.success(Unit)
-        } catch (error: Exception) {
-            Log.e(TAG, "Could not update dimmed Saver for display $displayId", error)
-            Result.failure(error)
-        }
-    }
-
     suspend fun refreshSaverBackgroundPolicy(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val service = displayService
@@ -826,14 +823,14 @@ object ShizukuBridge {
             }
         }
 
-    suspend fun executeShellCommand(command: String): Result<String> =
+    suspend fun startParkingActivity(displayId: Int, launchToken: String): Result<String> =
         withContext(Dispatchers.IO) {
             try {
                 val service = displayService
                     ?: return@withContext Result.failure(IllegalStateException("Display service is not connected."))
-                Result.success(service.executeShellCommand(command))
+                Result.success(service.startParkingActivity(displayId, launchToken))
             } catch (error: Exception) {
-                Log.e(TAG, "Could not execute shell command", error)
+                Log.e(TAG, "Could not start parking activity on display $displayId", error)
                 Result.failure(error)
             }
         }

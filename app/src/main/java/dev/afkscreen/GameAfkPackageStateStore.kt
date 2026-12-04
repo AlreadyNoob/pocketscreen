@@ -2,6 +2,11 @@ package dev.afkscreen
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,9 +17,10 @@ object GameAfkPackageStateStore {
     private const val PREEXISTING_MUTE = "__preexisting_ignore__"
     private const val TAG = "AFKScreen.PackageState"
     private val appOps = listOf("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND")
+    private val operationMutex = Mutex()
 
     suspend fun applyReliabilityBoost(context: Context, packageName: String): Result<Unit> =
-        runCatching {
+        operationMutex.withLock { runCatching {
             require(LaunchLinkDomain.validatePackageName(packageName)) { "Invalid Android package name." }
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (readChanges(preferences.getString(BOOST_KEY, null))[packageName] != null) {
@@ -37,27 +43,35 @@ object GameAfkPackageStateStore {
                 )
             } catch (error: Exception) {
                 ServiceEventLog.append(context, "Reliability boost partially failed for $packageName: ${error.message}")
-                restoreChanges(context, packageName, plan.changes)
+                runCatching {
+                    withContext(NonCancellable) {
+                        restoreChanges(context, packageName, plan.changes)
+                    }
+                }
+                    .exceptionOrNull()
+                    ?.let(error::addSuppressed)
                 throw error
             }
         }.onFailure {
+            if (it is CancellationException) throw it
             Log.e(TAG, "Could not apply reliability boost for $packageName", it)
             ServiceEventLog.append(context, "Could not apply reliability boost for $packageName: ${it.message}")
-        }
+        } }
 
     suspend fun restoreReliabilityBoost(context: Context, packageName: String): Result<Unit> =
-        runCatching {
+        operationMutex.withLock { runCatching {
             require(LaunchLinkDomain.validatePackageName(packageName)) { "Invalid Android package name." }
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val changes = readChanges(preferences.getString(BOOST_KEY, null))[packageName].orEmpty()
             restoreChanges(context, packageName, changes)
         }.onFailure {
+            if (it is CancellationException) throw it
             Log.e(TAG, "Could not restore reliability boost for $packageName", it)
             ServiceEventLog.append(context, "Could not restore reliability boost for $packageName: ${it.message}")
-        }
+        } }
 
     suspend fun setMuted(context: Context, packageName: String, muted: Boolean): Result<Unit> =
-        runCatching {
+        operationMutex.withLock { runCatching {
             require(LaunchLinkDomain.validatePackageName(packageName)) { "Invalid Android package name." }
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val muteModes = readStringMap(preferences.getString(MUTE_KEY, null))
@@ -67,20 +81,41 @@ object GameAfkPackageStateStore {
                 val oldMode = readAppOp(packageName, "PLAY_AUDIO")
                 val plan = MuteProtectionDomain.planMute(oldMode)
                 if (plan == null) {
-                    preferences.edit()
+                    check(preferences.edit()
                         .putString(MUTE_KEY, JSONObject(muteModes).put(packageName, PREEXISTING_MUTE).toString())
-                        .apply()
+                        .commit()) { "Could not persist the existing PLAY_AUDIO mute state." }
                     return@runCatching
                 }
-                preferences.edit()
-                    .putString(MUTE_KEY, JSONObject(muteModes).put(packageName, plan.before).toString())
-                    .apply()
-                ShizukuBridge.runPackageManagementCommand(
-                    listOf("cmd", "appops", "set", packageName, "PLAY_AUDIO", "ignore"),
-                ).getOrThrow()
-                val actual = readAppOp(packageName, "PLAY_AUDIO")
-                check(actual.equals(plan.after, ignoreCase = true)) {
-                    "Android did not apply PLAY_AUDIO=${plan.after} (reported $actual)."
+                val before = requireNotNull(plan.before) { "The previous PLAY_AUDIO mode could not be read." }
+                check(preferences.edit()
+                    .putString(MUTE_KEY, JSONObject(muteModes).put(packageName, before).toString())
+                    .commit()) { "Could not save the previous PLAY_AUDIO mode before muting." }
+                try {
+                    ShizukuBridge.runPackageManagementCommand(
+                        listOf("cmd", "appops", "set", packageName, "PLAY_AUDIO", "ignore"),
+                    ).getOrThrow()
+                    val actual = readAppOp(packageName, "PLAY_AUDIO")
+                    check(actual.equals(plan.after, ignoreCase = true)) {
+                        "Android did not apply PLAY_AUDIO=${plan.after} (reported $actual)."
+                    }
+                } catch (error: Exception) {
+                    runCatching {
+                        withContext(NonCancellable) {
+                            val actual = runCatching { readAppOp(packageName, "PLAY_AUDIO") }.getOrNull()
+                            if (actual.equals(plan.after, ignoreCase = true)) {
+                                ShizukuBridge.runPackageManagementCommand(
+                                    listOf("cmd", "appops", "set", packageName, "PLAY_AUDIO", before),
+                                ).getOrThrow()
+                                check(readAppOp(packageName, "PLAY_AUDIO").equals(before, ignoreCase = true)) {
+                                    "Android did not roll back PLAY_AUDIO=$before."
+                                }
+                                removeMuteRecord(preferences, muteModes, packageName)
+                            } else if (actual.equals(before, ignoreCase = true)) {
+                                removeMuteRecord(preferences, muteModes, packageName)
+                            }
+                    }
+                    }.onFailure(error::addSuppressed)
+                    throw error
                 }
                 ServiceEventLog.append(
                     context,
@@ -89,9 +124,7 @@ object GameAfkPackageStateStore {
             } else {
                 if (previousMode == null) return@runCatching
                 if (previousMode == PREEXISTING_MUTE) {
-                    preferences.edit()
-                        .putString(MUTE_KEY, JSONObject(muteModes).remove(packageName).toString())
-                        .apply()
+                    removeMuteRecord(preferences, muteModes, packageName)
                     ServiceEventLog.append(context, "Kept pre-existing PLAY_AUDIO mute for $packageName.")
                     return@runCatching
                 }
@@ -108,13 +141,18 @@ object GameAfkPackageStateStore {
                         "Android did not restore PLAY_AUDIO=$previousMode."
                     }
                 }
-                preferences.edit().putString(MUTE_KEY, JSONObject(muteModes).remove(packageName).toString()).apply()
-                ServiceEventLog.append(context, "Restored PLAY_AUDIO for $packageName.")
+                removeMuteRecord(preferences, muteModes, packageName)
+                ServiceEventLog.append(
+                    context,
+                    if (restore) "Restored PLAY_AUDIO for $packageName."
+                    else "Did not restore PLAY_AUDIO for $packageName because it changed externally.",
+                )
             }
         }.onFailure {
+            if (it is CancellationException) throw it
             Log.e(TAG, "Could not update mute state for $packageName", it)
             ServiceEventLog.append(context, "Could not update mute state for $packageName: ${it.message}")
-        }
+        } }
 
     fun isMuted(context: Context, packageName: String): Boolean =
         readStringMap(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(MUTE_KEY, null))
@@ -147,11 +185,8 @@ object GameAfkPackageStateStore {
         val output = ShizukuBridge.runPackageManagementCommand(
             listOf("cmd", "appops", "get", packageName, op),
         ).getOrThrow()
-        val match = Regex("""(?:^|\n)\s*${Regex.escape(op)}:\s*([a-z_]+)""", RegexOption.IGNORE_CASE)
-            .find(output)
-        return match?.groupValues?.get(1)?.lowercase()
-            ?: output.substringAfterLast(':', "default").trim().lowercase().takeIf { it.matches(Regex("[a-z_]+")) }
-            ?: "default"
+        return AppOpModeDomain.parse(output, op)
+            ?: throw IllegalStateException("Android did not report a recognized mode for $op on $packageName.")
     }
 
     private suspend fun reapplyStandbyBucket(context: Context, packageName: String) {
@@ -235,9 +270,15 @@ object GameAfkPackageStateStore {
                 val current = readCurrentChangeValue(packageName, change)
                 if (current == change.after) {
                     runProtectionChange(packageName, change, apply = false)
+                    val expected = change.before ?: "-$packageName"
+                    check(readCurrentChangeValue(packageName, change) == expected) {
+                        "Android did not restore ${change.key} to $expected."
+                    }
                 } else {
                     ServiceEventLog.append(context, "Skipped restoring ${change.key} for $packageName because it changed externally.")
                 }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (error: Exception) {
                 remaining += change
                 ServiceEventLog.append(context, "Could not restore ${change.key} for $packageName: ${error.message}")
@@ -245,7 +286,12 @@ object GameAfkPackageStateStore {
         }
         val all = readChanges(preferences.getString(BOOST_KEY, null)).toMutableMap()
         if (remaining.isEmpty()) all.remove(packageName) else all[packageName] = remaining
-        preferences.edit().putString(BOOST_KEY, encodeChanges(all)).apply()
+        check(preferences.edit().putString(BOOST_KEY, encodeChanges(all)).commit()) {
+            "Could not persist the remaining package restoration state."
+        }
+        check(remaining.isEmpty()) {
+            "Could not restore ${remaining.size} package setting(s) for $packageName; retry is still required."
+        }
     }
 
     private fun saveChanges(
@@ -255,7 +301,21 @@ object GameAfkPackageStateStore {
     ) {
         val all = readChanges(preferences.getString(BOOST_KEY, null)).toMutableMap()
         all[packageName] = changes
-        preferences.edit().putString(BOOST_KEY, encodeChanges(all)).apply()
+        check(preferences.edit().putString(BOOST_KEY, encodeChanges(all)).commit()) {
+            "Could not persist package restoration state before applying changes."
+        }
+    }
+
+    private fun removeMuteRecord(
+        preferences: android.content.SharedPreferences,
+        muteModes: Map<String, String>,
+        packageName: String,
+    ) {
+        check(
+            preferences.edit()
+                .putString(MUTE_KEY, JSONObject(muteModes).remove(packageName).toString())
+                .commit(),
+        ) { "Could not persist PLAY_AUDIO restoration state." }
     }
 
     private fun encodeChanges(changes: Map<String, List<ReversibleProtectionChange>>): String =
@@ -272,13 +332,18 @@ object GameAfkPackageStateStore {
             }
         }.toString()
 
-    private fun readChanges(value: String?): Map<String, List<ReversibleProtectionChange>> {
-        val json = runCatching { JSONObject(value.orEmpty()) }.getOrNull() ?: return emptyMap()
+    internal fun readChanges(value: String?): Map<String, List<ReversibleProtectionChange>> {
+        val json = readPersistedObject(value, "package restoration")
         return buildMap {
             json.keys().forEach { packageName ->
-                val items = json.optJSONArray(packageName) ?: return@forEach
+                val items = json.optJSONArray(packageName)
+                    ?: throw corruptState("package restoration", "expected an array for $packageName")
                 put(packageName, List(items.length()) { index ->
-                    val item = items.getJSONObject(index)
+                    val item = items.optJSONObject(index)
+                        ?: throw corruptState("package restoration", "expected an object for $packageName")
+                    if (!item.has("key") || !item.has("before") || !item.has("after")) {
+                        throw corruptState("package restoration", "incomplete change record for $packageName")
+                    }
                     ReversibleProtectionChange(
                         item.getString("key"),
                         item.optString("before").takeUnless { item.isNull("before") || it.isBlank() },
@@ -289,10 +354,31 @@ object GameAfkPackageStateStore {
         }
     }
 
-    private fun readStringMap(value: String?): Map<String, String> {
-        val json = runCatching { JSONObject(value.orEmpty()) }.getOrNull() ?: return emptyMap()
+    internal fun readStringMap(value: String?): Map<String, String> {
+        val json = readPersistedObject(value, "audio restoration")
         return buildMap {
-            json.keys().forEach { key -> json.optString(key).takeIf(String::isNotBlank)?.let { put(key, it) } }
+            json.keys().forEach { key ->
+                val mode = json.optString(key)
+                if (mode.isBlank()) throw corruptState("audio restoration", "empty value for $key")
+                put(key, mode)
+            }
         }
     }
+
+    private fun readPersistedObject(value: String?, recordType: String): JSONObject {
+        if (value.isNullOrBlank()) return JSONObject()
+        return try {
+            JSONObject(value)
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "Saved $recordType data is malformed; the original record was preserved and no state was changed.",
+                error,
+            )
+        }
+    }
+
+    private fun corruptState(recordType: String, detail: String): IllegalStateException =
+        IllegalStateException(
+            "Saved $recordType data is malformed ($detail); the original record was preserved and no state was changed.",
+        )
 }

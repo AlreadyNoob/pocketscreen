@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Removed Saver's device-wide force-idle/unforce behavior; Doze is no longer modified by Saver.
+- Retained session records until the keep-alive service completes display and package cleanup.
+- Resource Saver now checks the current Game Mode and standby bucket against its recorded applied values before restoring, preserving external changes.
+- Malformed Game AFK restoration records now fail explicitly instead of being treated as empty state.
+- Parking authorization tokens are bound to the actual display and expire after one minute.
+- Low-battery stop alerts now include both the observed level and configured threshold; the default threshold is unchanged.
+- Allowed the dashboard to adapt to device orientation and changed the public app label to VScreen.
+
 This file covers the versions up to 0.20, which were named `v<version>.<build>`. From 1.0.0 on, releases are named `v<major>.<minor>.<patch>` and each release page lists what changed.
 
 ## 0.20

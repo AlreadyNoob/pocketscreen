@@ -61,7 +61,8 @@ class GuardDecisionDomain(
         if (lowBattery && config.stopAtLowBattery) {
             return GuardDecision(
                 GuardState.STOPPED,
-                "battery low: $battery%",
+                "Battery is at $battery%, at or below the configured stop threshold of " +
+                    "${config.stopBatteryPercent}% while not charging.",
                 shouldAlert = true,
                 networkOfflineSinceAtMs = networkOfflineSince,
             )
