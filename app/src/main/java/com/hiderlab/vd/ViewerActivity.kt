@@ -532,6 +532,17 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val (cl, cr) = cutoutSides()
         bubble.x = if (bubbleRight) (box.width - size - m - cr).toFloat() else (m + cl).toFloat()
         bubble.y = (bubbleFy * (box.height - size)).coerceIn(0f, (box.height - size).toFloat().coerceAtLeast(0f))
+        refreshHole()
+    }
+
+    /**
+     * The window tells the system which parts of it are see-through (where the display shows). That
+     * area is worked out when the layout runs and skips the bubble only where it was then. Moving the
+     * bubble with x/y doesn't redo it, so the bubble stayed visible only inside its old spot. Ask for a
+     * fresh calculation after every move.
+     */
+    private fun refreshHole() {
+        if (::bubble.isInitialized) box.requestTransparentRegion(bubble)
     }
 
     private fun buildOverlay() {
@@ -556,6 +567,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                         val (cl, cr) = cutoutSides()
                         v.x = (e.rawX + dx).coerceIn(cl.toFloat(), (box.width - v.width - cr).toFloat())
                         v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).toFloat())
+                        refreshHole()
                     }
                 }
                 MotionEvent.ACTION_UP -> {
