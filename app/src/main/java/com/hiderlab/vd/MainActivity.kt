@@ -378,7 +378,7 @@ class MainActivity : Activity() {
         val rows = ArrayList<View>()
         for ((pkg, landscape) in list) {
             val row = listRow()
-            row.setOnClickListener { launchApp(pkg, landscape) } // one tap: start it now
+            row.setOnClickListener { confirmLaunch(pkg, landscape) { launchApp(pkg, landscape) } } // one tap (or one tap and a confirmation, if turned on)
             row.addView(appIcon(pkg), LinearLayout.LayoutParams(dp(46), dp(46)))
 
             val cfg = Vd.appCfg(this, pkg)
@@ -470,18 +470,43 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun relaunch(c: Vd.Crash) {
+    private fun relaunch(c: Vd.Crash) = confirmLaunch(c.pkg, c.landscape) {
         Vd.clearCrash(this, c.pkg) // also removes the notification
         lastCrashes = lastCrashes.filter { it.pkg != c.pkg }
         launchApp(c.pkg, c.landscape)
         rerender()
     }
 
-    private fun relaunchStopped(a: Vd.AutoStop) {
+    private fun relaunchStopped(a: Vd.AutoStop) = confirmLaunch(a.pkg, a.landscape) {
         Vd.clearAutoStop(this, a.pkg)
         lastStops = lastStops.filter { it.pkg != a.pkg }
         launchApp(a.pkg, a.landscape)
         rerender()
+    }
+
+    /**
+     * Runs [go] right away, or after a "Launch X?" sheet when Settings asks for one. An app that is already
+     * running skips the sheet: launching it only says so (or offers a relaunch, which asks for itself).
+     * The Choose-an-app sheet already ends in "Confirm and launch", so it doesn't go through here.
+     */
+    private fun confirmLaunch(pkg: String, landscape: Boolean, go: () -> Unit) {
+        if (!AppSettings.confirmLaunch(this)) { go(); return }
+        bg {
+            val running = Vd.displayOf(pkg) != null
+            runOnUiThread { if (running) go() else askLaunch(pkg, landscape, go) }
+        }
+    }
+
+    private fun askLaunch(pkg: String, landscape: Boolean, go: () -> Unit) {
+        val name = Apps.label(this, pkg)
+        val sz = Vd.sizeFor(this, landscape, Vd.appCfg(this, pkg))
+        Ui.sheet(this) { body, dlg ->
+            body.addView(Ui.text(this, "Launch $name?", 22f, Ui.TEXT, bold = true))
+            Ui.add(body, Ui.text(this, "It starts on a hidden display: ${if (landscape) "landscape" else "portrait"}, " +
+                "${sz.first}x${sz.second}, ${sz.third} DPI.", 14f, Ui.MUTED), top = 4)
+            Ui.add(body, Ui.button(this, "Launch", Ui.Kind.FILLED) { dlg.dismiss(); go() }, top = 16)
+            Ui.add(body, Ui.button(this, "Cancel", Ui.Kind.TEXT) { dlg.dismiss() }, top = 4)
+        }
     }
 
     /** "3:42 AM", or "Nov 11, 3:42 AM" when it wasn't today. */
@@ -1485,6 +1510,9 @@ class MainActivity : Activity() {
             section("Behavior", listOf(
                 settingsToggle("Show memory and CPU", "On each running app. Turn off for faster refreshing.", AppSettings.showStats(this)) {
                     AppSettings.setShowStats(this, it)
+                },
+                settingsToggle("Confirm before launching", "Ask first when an app is started from Quick launch or a Relaunch button.", AppSettings.confirmLaunch(this)) {
+                    AppSettings.setConfirmLaunch(this, it)
                 },
                 settingsToggle("Back gesture controls the app", "On: back in the viewer goes back inside the app. Off: back does nothing.", AppSettings.backGesture(this)) {
                     AppSettings.setBackGesture(this, it)

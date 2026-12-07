@@ -28,7 +28,7 @@ PocketScreen was built for phones like the Tecno CAMON 40 Pro, where a system fr
 ### Features
 
 - **One app per hidden display**, with orientation and size you choose.
-- **Quick launch:** save an app with its orientation and size, then start it with one tap.
+- **Quick launch:** save an app with its orientation and size, then start it with one tap. Settings → Confirm before launching adds a "Launch?" question first, for Quick launch and the Relaunch buttons.
 - **Per-app size:** a custom resolution and DPI for one app. Settings holds the default for everything else.
 - **Refresh rate:** Auto (the phone's own rate), 30/60/90/120/144 Hz or any custom value, per app with a default in Settings. Needs Android 14+; Android rounds it to a rate the screen can show, so it can't exceed the phone's own maximum. Applies at launch.
 - **Mute per app:** silences the app and also stops it asking for audio focus, so music or a video playing in another app isn't paused by it. The app is unmuted on every launch; mute it again from its menu.
