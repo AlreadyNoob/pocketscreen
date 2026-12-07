@@ -48,6 +48,8 @@ class VdService : IVdService.Stub() {
     private var inputIface: Any? = null
     private var injectMethod: Method? = null
     @Volatile private var touchDownTime = 0L
+    /** A finger move older than this when it reaches the service is dropped (see [touchPointersAt]). */
+    private val STALE_MOVE_MS = 50L
     @Volatile private var lastError = ""
 
     companion object {
@@ -178,10 +180,26 @@ class VdService : IVdService.Stub() {
     }
 
     override fun touchPointers(id: Int, action: Int, actionIndex: Int, pointerIds: IntArray, xs: FloatArray, ys: FloatArray) {
-        val n = pointerIds.size
-        if (n == 0 || xs.size < n || ys.size < n) return
         val now = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) touchDownTime = now
+        injectTouch(id, action, actionIndex, touchDownTime, now, pointerIds, xs, ys)
+    }
+
+    override fun touchPointersAt(id: Int, action: Int, actionIndex: Int, downTime: Long, eventTime: Long,
+                                 pointerIds: IntArray, xs: FloatArray, ys: FloatArray) {
+        val now = SystemClock.uptimeMillis()
+        // Moves arrive in order. If this one is already well out of date, the calls behind it carry newer
+        // positions (and the finger-up carries the last one), so skip it instead of replaying old movement.
+        if (action == MotionEvent.ACTION_MOVE && now - eventTime > STALE_MOVE_MS) return
+        // Times from the viewer are the finger's own; never in the future, and never before the touch began.
+        val t = eventTime.coerceIn(downTime, maxOf(now, downTime))
+        injectTouch(id, action, actionIndex, downTime, t, pointerIds, xs, ys)
+    }
+
+    private fun injectTouch(id: Int, action: Int, actionIndex: Int, downTime: Long, eventTime: Long,
+                            pointerIds: IntArray, xs: FloatArray, ys: FloatArray) {
+        val n = pointerIds.size
+        if (n == 0 || xs.size < n || ys.size < n) return
         val props = Array(n) { i ->
             MotionEvent.PointerProperties().also { it.id = pointerIds[i]; it.toolType = MotionEvent.TOOL_TYPE_FINGER }
         }
@@ -190,7 +208,7 @@ class VdService : IVdService.Stub() {
         }
         val act = if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP)
             action or (actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT) else action
-        val ev = MotionEvent.obtain(touchDownTime, now, act, n, props, coords, 0, 0, 1f, 1f, 0, 0,
+        val ev = MotionEvent.obtain(downTime, eventTime, act, n, props, coords, 0, 0, 1f, 1f, 0, 0,
             InputDevice.SOURCE_TOUCHSCREEN, 0)
         inject(ev, id)
         ev.recycle()

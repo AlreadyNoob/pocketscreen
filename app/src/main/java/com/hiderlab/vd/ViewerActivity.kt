@@ -226,7 +226,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             }
         }
         touches++
-        try { Vd.service?.touchPointers(displayId, action, e.actionIndex, ids, xs, ys) } catch (_: Throwable) {}
+        // Android normally hands a view its touches once per frame, a frame late and smoothed. Ask for them
+        // as they happen: that is what makes a drag follow the finger closely.
+        if (masked == MotionEvent.ACTION_DOWN) v.requestUnbufferedDispatch(e)
+        try {
+            Vd.service?.touchPointersAt(displayId, action, e.actionIndex, e.downTime, e.eventTime, ids, xs, ys)
+        } catch (_: Throwable) {}
         return true
     }
 
@@ -477,21 +482,16 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     }
 
     /**
-     * The hidden display is paced by the phone's own screen, so it can only run as fast as the
-     * screen does. While the viewer is open, ask the screen for the display's rate: a frame-rate
-     * vote on the viewer's surface, plus the matching screen mode for the window.
+     * The hidden display is paced by the phone's own screen, and the screen is also what samples your touches
+     * and shows each frame. While the viewer is open, ask for the screen's fastest mode: touches are sampled
+     * more often and a new frame reaches the glass sooner, which is what makes the viewer feel responsive.
+     * The display itself keeps its own rate (a fixed rate from Settings, or the screen's rate on Auto); a faster
+     * screen just shows each of its frames sooner. This is also done on Auto, where the screen otherwise picks
+     * its own rate and often settles on a slow one for a surface that doesn't change often.
      */
     private fun requestPanelRate(holder: SurfaceHolder) {
-        val hz = Vd.display(displayId)?.fps ?: 0
-        if (hz <= 0) return
-        try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                holder.surface.setFrameRate(hz.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                    android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
-            } else if (Build.VERSION.SDK_INT >= 30) {
-                holder.surface.setFrameRate(hz.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-            }
-        } catch (t: Throwable) { Debug.write("viewer: setFrameRate failed: $t") }
+        val hz = Vd.display(displayId)?.fps ?: 0 // 0 = Auto
+        var fastest = 0f
         try {
             @Suppress("DEPRECATION")
             val disp = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
@@ -500,22 +500,30 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 val same = disp.supportedModes.filter {
                     it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
                 }
-                // The slowest mode that is an exact multiple of the wanted rate, else the slowest that reaches it.
-                val best = same.filter { Math.round(it.refreshRate) >= hz && Math.round(it.refreshRate) % hz == 0 }
-                    .minByOrNull { it.refreshRate }
-                    ?: same.filter { it.refreshRate >= hz - 0.5f }.minByOrNull { it.refreshRate }
-                    ?: same.maxByOrNull { it.refreshRate }
+                val best = same.maxByOrNull { it.refreshRate }
                 if (best != null) {
+                    fastest = best.refreshRate
                     val lp = window.attributes
                     lp.preferredDisplayModeId = best.modeId
                     lp.preferredRefreshRate = best.refreshRate
                     window.attributes = lp
-                    Debug.write("viewer: display wants $hz Hz, asked the screen for ${best.refreshRate} Hz (mode ${best.modeId}); modes: " +
+                    Debug.write("viewer: display runs at ${if (hz > 0) "$hz" else "auto"} Hz, asked the screen for ${best.refreshRate} Hz (mode ${best.modeId}); modes: " +
                         same.joinToString { "${it.refreshRate}" })
                 }
                 ui.postDelayed({ Debug.write("viewer: screen now runs at ${disp.refreshRate} Hz") }, 1500)
             }
         } catch (t: Throwable) { Debug.write("viewer: screen mode request failed: $t") }
+        // A frame-rate vote on the viewer's surface agrees with it: the display's rate, or the screen's fastest on Auto.
+        val vote = if (hz > 0) hz.toFloat() else fastest
+        if (vote <= 0f) return
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                holder.surface.setFrameRate(vote, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                holder.surface.setFrameRate(vote, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        } catch (t: Throwable) { Debug.write("viewer: setFrameRate failed: $t") }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}

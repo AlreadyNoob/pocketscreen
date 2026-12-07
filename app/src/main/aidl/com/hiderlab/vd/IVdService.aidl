@@ -23,4 +23,7 @@ interface IVdService {
     oneway void typeText(int id, String text) = 13;
     // all fingers at once: action is the MotionEvent action, actionIndex the pointer it applies to
     oneway void touchPointers(int id, int action, int actionIndex, in int[] pointerIds, in float[] xs, in float[] ys) = 14;
+    // the same, stamped with the times the finger really did it (uptimeMillis), so speed and flings come out right
+    // however late the call arrives; a move that is already far too old is skipped, so lag can't pile up
+    oneway void touchPointersAt(int id, int action, int actionIndex, long downTime, long eventTime, in int[] pointerIds, in float[] xs, in float[] ys) = 15;
 }
