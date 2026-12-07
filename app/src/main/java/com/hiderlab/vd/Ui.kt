@@ -369,8 +369,8 @@ object Ui {
                     onInsets: ((WindowInsets) -> Unit)? = null, edgeToEdge: () -> Boolean = { false }) {
         v.setOnApplyWindowInsetsListener { view, ins ->
             if (edgeToEdge() && Build.VERSION.SDK_INT >= 30) {
-                // Only the keyboard takes space; bars and cutouts are drawn under.
-                view.setPadding(0, 0, 0, if (ime) ins.getInsets(WindowInsets.Type.ime()).bottom else 0)
+                // Bars, cutouts and the keyboard are all drawn over the display, which keeps its size.
+                view.setPadding(0, 0, 0, 0)
                 onIme?.invoke(ins.isVisible(WindowInsets.Type.ime()), ins.getInsets(WindowInsets.Type.ime()).bottom)
             } else if (Build.VERSION.SDK_INT >= 30) {
                 var types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
