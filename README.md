@@ -36,6 +36,7 @@ PocketScreen was built for phones like the Tecno CAMON 40 Pro, where a system fr
 - **Stats:** approximate memory (PSS) and CPU share per app. CPU is an average over the last few minutes, as a share of the whole CPU.
 - **Cleanup:** displays with nothing on them are removed automatically after about 30 seconds.
 - **Viewer options:** the back gesture can control the app or be ignored, and the keyboard can be kept from popping up unless you ask for it.
+- **Full screen:** the corner-brackets icon in the viewer (or Open in full screen in an app's settings) hides the top bar so the display fills the screen, with black bars if the shapes differ. A draggable bubble opens a panel with how long the app has run, Back, Keyboard, Main menu and Exit full screen. Memory and CPU, and battery and temperature, show in it when their toggles in Settings are on.
 - **Updates:** Settings → Updates checks GitHub for a newer release (also automatically, at most twice a day; can be turned off). It opens the release page, nothing installs by itself.
 - **Look:** Material-style light and dark themes that follow the system.
 - **Debug log:** off by default, writes to a file only, and can be shared from Settings.

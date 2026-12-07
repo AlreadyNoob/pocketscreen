@@ -1456,6 +1456,7 @@ class MainActivity : Activity() {
             ))
 
             section("Viewer", listOf(
+                settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",
                     AppSettings.appSuppressKeyboard(this, pkg), AppSettings.suppressKeyboard(this)) { AppSettings.setAppSuppressKeyboard(this, pkg, it) },
                 settingsTri("Back gesture controls the app", "Back inside the viewer goes back inside the app.",
@@ -1510,6 +1511,9 @@ class MainActivity : Activity() {
             section("Behavior", listOf(
                 settingsToggle("Show memory and CPU", "On each running app. Turn off for faster refreshing.", AppSettings.showStats(this)) {
                     AppSettings.setShowStats(this, it)
+                },
+                settingsToggle("Show battery and temperature", "In the full screen panel of the viewer.", AppSettings.showBattTemp(this)) {
+                    AppSettings.setShowBattTemp(this, it)
                 },
                 settingsToggle("Confirm before launching", "Ask first when an app is started from Quick launch or a Relaunch button.", AppSettings.confirmLaunch(this)) {
                     AppSettings.setConfirmLaunch(this, it)
