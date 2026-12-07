@@ -158,12 +158,16 @@ object Vd {
 
     /**
      * Turns the app's sound off or on right now, using the PLAY_AUDIO app-op (the same switch
-     * that "mute this app" tools use). Returns the shell output for the log.
+     * that "mute this app" tools use) and the TAKE_AUDIO_FOCUS one, so it can't pause other apps' audio. Returns the shell output for the log.
      */
     private fun applyAudio(pkg: String, muted: Boolean): String {
         val set = exec("cmd appops set $pkg PLAY_AUDIO ${if (muted) "deny" else "allow"}")
+        // A muted app must also not ask for audio focus: otherwise it still pauses the music or video that is
+        // playing in another app, even though it makes no sound itself. Unmuting puts the setting back to the default.
+        exec("cmd appops set $pkg TAKE_AUDIO_FOCUS ${if (muted) "deny" else "default"}")
         val now = exec("cmd appops get $pkg PLAY_AUDIO").trim()
-        return (set.trim() + "\n" + now).trim()
+        val focus = exec("cmd appops get $pkg TAKE_AUDIO_FOCUS").trim()
+        return (set.trim() + "\n" + now + "\n" + focus).trim()
     }
 
     /** Saves the choice and applies it to the running app. */
