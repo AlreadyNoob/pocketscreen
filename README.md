@@ -1,15 +1,45 @@
+<div align="center">
+
+<img src="docs/icon.png" alt="PocketScreen" width="128" height="128">
+
 # PocketScreen
 
-Run Android apps on **hidden virtual displays** and keep them alive in the background, even on phones whose system freezer kills background apps.
+**Run Android apps on hidden screens, so they keep running in the background.**
 
-PocketScreen was built for phones like the Tecno CAMON 40 Pro, where a system freezer ("Hiber") freezes any app a few seconds after it leaves the foreground, no matter what battery settings say. An app running on its own virtual display never counts as "in the background", so it keeps running. PocketScreen creates those displays, launches apps on them, and lets you look at and control an app through a viewer when you want to.
+[![Latest release](https://img.shields.io/github/v/release/AlreadyNoob/pocketscreen?style=flat-square&color=14B89A&label=release)](../../releases/latest)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#requirements)
+[![Needs Shizuku](https://img.shields.io/badge/needs-Shizuku-0A5C50?style=flat-square)](https://shizuku.rikka.app/)
+[![No root](https://img.shields.io/badge/root-not%20needed-2ea043?style=flat-square)](#requirements)
+[![License](https://img.shields.io/badge/license-PolyForm%20Strict-lightgrey?style=flat-square)](LICENSE)
 
-> **Status:** personal project, built and tested mostly on one device. Expect rough edges and please open an issue with the details if something breaks.
+[Download](../../releases/latest) · [How to use it](#using-it) · [Features](#features) · [How it works](#how-it-works) · [Report a bug](../../issues)
+
+</div>
+
+---
+
+Some phones, like the Tecno CAMON 40 Pro, have a system freezer ("Hiber") that freezes any app a few seconds after it leaves the foreground, no matter what the battery settings say. An app running on its **own hidden display** never counts as "in the background", so it keeps running.
+
+PocketScreen creates those displays, launches your apps on them, and gives you a **viewer** to look at and control an app whenever you want.
+
+> **Status:** a personal project, built and tested mostly on one phone. Expect rough edges, and please open an issue with the details if something breaks.
+
+## Highlights
+
+| | |
+| :-- | :-- |
+| **Hidden displays** | One app per display, with the orientation, size, DPI and refresh rate you choose. |
+| **Viewer** | Mirrors the display and sends your touches and keyboard to the app. Full screen mode with a floating bubble. |
+| **Auto-stop** | Stop an app at a battery level, a temperature, after a set time, or at a clock time. |
+| **Quick launch** | Save an app and start it again with one tap. |
+| **Mute per app** | Silences an app without it pausing the music or video in another app. |
+| **Pause with the screen off** | Optionally pauses an app while the screen is off and brings it back when it turns on. |
+| **Stats** | Memory and CPU per running app. |
 
 ## Requirements
 
-- Android 8.0 or newer (`minSdk` 26). Hidden displays are driven with `am` commands, so newer Android versions are more likely to behave.
-- [Shizuku](https://shizuku.rikka.app/) installed and running (wireless debugging is enough, no root).
+- Android 8.0 or newer (`minSdk` 26). Newer Android versions are more likely to behave.
+- [Shizuku](https://shizuku.rikka.app/) installed and running. Wireless debugging is enough, no root.
 - Permission for PocketScreen in Shizuku. The app has a button for it.
 
 ## Install
@@ -22,10 +52,10 @@ PocketScreen was built for phones like the Tecno CAMON 40 Pro, where a system fr
 
 1. Tap **Launch app**, pick an app, choose **Portrait** or **Landscape**, and confirm. A hidden display is created and the app starts on it.
 2. The app appears under **Running now** with its display, size, how long it has been running and, if a time limit applies, how long is left.
-3. Tap a running app to open the **viewer**: it mirrors the display and sends your touches and keys to the app. The keyboard icon in the viewer opens the on-screen keyboard.
-4. Use the app's **⋮** menu for the rest: mute, auto-stop, stop the app.
+3. Tap a running app to open the **viewer**. The keyboard icon opens the on-screen keyboard, and the corner-brackets icon enters full screen.
+4. Use the app's **⋮** menu for the rest: mute, auto-stop, settings, stop the app.
 
-### Features
+## Features
 
 - **One app per hidden display**, with orientation and size you choose.
 - **Quick launch:** save an app with its orientation and size, then start it with one tap. Settings → Confirm before launching adds a "Launch?" question first, for Quick launch and the Relaunch buttons.
@@ -64,7 +94,9 @@ gradle assembleDebug     # Gradle 8.10+, JDK 17
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-GitHub Actions (`.github/workflows/build.yml`) builds on every push and pull request and uploads the APK as a workflow artifact. On pushes to `main` it also publishes a release.
+### Releases
+
+GitHub Actions (`.github/workflows/build.yml`) builds on every push and pull request and uploads the APK as a workflow artifact. **A release is published only when you ask for one**: open the repo's **Actions** tab, pick **Build** and press **Run workflow**. Everything since the last release goes into one release, so a release page is a list of what changed over several updates instead of one line per small fix.
 
 Versions follow `major.minor.patch` and are worked out from the commit messages since the last release (`.github/scripts/version.sh`):
 
@@ -74,7 +106,7 @@ Versions follow `major.minor.patch` and are worked out from the commit messages 
 | `feat:` | minor |
 | `fix:`, or anything else | patch |
 
-The highest one in a push wins. The release notes are built from the same messages ("New", "Fixed", "Other"), so write them as a short sentence of what changed. The first release uses `appVersion` in `gradle.properties`. The Android version code is the CI run number, so every build installs over the last one.
+The highest one since the last release wins, and it moves up by one step at a time. The release notes are built from the same messages ("New", "Fixed", "Other"), so write them as a short sentence of what changed. The first release uses `appVersion` in `gradle.properties`. The Android version code is the CI run number, so every build installs over the last one.
 
 The debug build is signed with `app/hiderlab.jks`, a key that is committed to the repository on purpose so that builds keep the same signature. It is not a secret and not a release-grade key.
 
