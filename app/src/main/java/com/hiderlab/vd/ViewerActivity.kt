@@ -518,11 +518,19 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         return r.contains(x.toInt(), y.toInt())
     }
 
+    /** Width of the camera cutout on the left and right of the window. The bubble stays out of it: the system doesn't draw views there. */
+    private fun cutoutSides(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT < 28) return 0 to 0
+        val c = window.decorView.rootWindowInsets?.displayCutout ?: return 0 to 0
+        return c.safeInsetLeft to c.safeInsetRight
+    }
+
     private fun placeBubble() {
         if (!::bubble.isInitialized || box.width <= 0) return
         val size = Ui.dp(this, 44)
         val m = Ui.dp(this, 12)
-        bubble.x = if (bubbleRight) (box.width - size - m).toFloat() else m.toFloat()
+        val (cl, cr) = cutoutSides()
+        bubble.x = if (bubbleRight) (box.width - size - m - cr).toFloat() else (m + cl).toFloat()
         bubble.y = (bubbleFy * (box.height - size)).coerceIn(0f, (box.height - size).toFloat().coerceAtLeast(0f))
     }
 
@@ -546,7 +554,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 MotionEvent.ACTION_MOVE -> {
                     if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) moved = true
                     if (moved) {
-                        v.x = (e.rawX + dx).coerceIn(0f, (box.width - v.width).toFloat())
+                        val (cl, cr) = cutoutSides()
+                        v.x = (e.rawX + dx).coerceIn(cl.toFloat(), (box.width - v.width - cr).toFloat())
                         v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).toFloat())
                     }
                 }
