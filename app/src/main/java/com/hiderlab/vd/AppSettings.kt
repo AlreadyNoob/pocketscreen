@@ -51,6 +51,19 @@ object AppSettings {
     fun showStats(c: Context): Boolean = p(c).getBoolean("show_stats", true)
     fun setShowStats(c: Context, on: Boolean) { p(c).edit().putBoolean("show_stats", on).apply() }
 
+    /** Show battery level and temperature in the full screen panel. Off by default. */
+    fun showBattTemp(c: Context): Boolean = p(c).getBoolean("show_batt_temp", false)
+    fun setShowBattTemp(c: Context, on: Boolean) { p(c).edit().putBoolean("show_batt_temp", on).apply() }
+
+    /** Open this app's viewer in full screen. Per app, off by default. */
+    fun fullscreen(c: Context, pkg: String): Boolean = p(c).getBoolean("fs_$pkg", false)
+    fun setFullscreen(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fs_$pkg", on).apply() }
+
+    /** Where the full screen bubble rests: which side, and how far down (0..1). */
+    fun bubbleRight(c: Context): Boolean = p(c).getBoolean("bubble_right", true)
+    fun bubbleY(c: Context): Float = p(c).getFloat("bubble_y", 0.25f)
+    fun setBubble(c: Context, right: Boolean, y: Float) { p(c).edit().putBoolean("bubble_right", right).putFloat("bubble_y", y).apply() }
+
     /** Per-app auto-stop. -1 means "use the default from Settings", 0 means off. */
     fun appBattery(c: Context, pkg: String): Int = p(c).getInt("auto_bat_$pkg", -1)
     fun setAppBattery(c: Context, pkg: String, v: Int) { p(c).edit().putInt("auto_bat_$pkg", v).apply() }

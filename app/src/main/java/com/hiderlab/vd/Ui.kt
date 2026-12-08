@@ -477,6 +477,7 @@ class IconView(ctx: Context, private val kind: Int, private val sizeDp: Int = 48
         const val SETTINGS = 6
         const val VOLUME = 7
         const val MUTED = 8
+        const val FULLSCREEN = 9
     }
 
     var tint: Int = Ui.TEXT
@@ -544,6 +545,17 @@ class IconView(ctx: Context, private val kind: Int, private val sizeDp: Int = 48
             path.lineTo(cx + s * 0.5f, cy)
             path.lineTo(cx - s * 0.5f, cy + s)
             c.drawPath(path, p)
+        } else if (kind == FULLSCREEN) {
+            // Four corner brackets.
+            val s = minOf(width, height) * 0.2f
+            val k = s * 0.55f
+            for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) {
+                val path = Path()
+                path.moveTo(cx + sx * s, cy + sy * (s - k))
+                path.lineTo(cx + sx * s, cy + sy * s)
+                path.lineTo(cx + sx * (s - k), cy + sy * s)
+                c.drawPath(path, p)
+            }
         } else if (kind == MORE) {
             val gap = minOf(width, height) * 0.16f
             val r = Ui.dpf(context, 2.4f)
