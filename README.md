@@ -75,7 +75,7 @@ PocketScreen creates those displays, launches your apps on them, and gives you a
 
 By default apps are launched with the "exclude from Recents" flag so hidden apps do not clutter Recents. Turn off **Hide apps from Recents** in Settings if you would rather see them there.
 
-Changes up to 0.20 are in [CHANGELOG.md](CHANGELOG.md). From 1.0.0 on, each release page lists what changed.
+Changes up to 0.20 are in [CHANGELOG.md](docs/CHANGELOG.md). From 1.0.0 on, each release page lists what changed.
 
 ## How it works
 

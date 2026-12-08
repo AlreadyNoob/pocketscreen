@@ -1,0 +1,37 @@
+name: Bug report
+description: Something in PocketScreen doesn't work
+labels: [bug]
+body:
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Tecno CAMON 40 Pro 5G, Android 16
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PocketScreen version
+      description: Settings → Updates shows it.
+      placeholder: 1.7.1
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: The app you ran on the hidden display
+      placeholder: Days Bygone
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Debug log
+      description: Turn on the Debug log in Settings, repeat the problem, then share the log from Settings and paste it here.
+      render: text
