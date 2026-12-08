@@ -56,14 +56,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private lateinit var rootView: View
     private lateinit var ruleView: View
     private lateinit var bubble: IconView
-    private lateinit var scrim: FrameLayout
-    private lateinit var panelTitle: TextView
-    private lateinit var panelTime: TextView
-    private lateinit var panelStats: TextView
-    private lateinit var panelBatt: TextView
     private var fullscreen = false
     private var fsDecided = false
-    private var panelOpen = false
     private var bubbleRight = true
     private var bubbleFy = 0.25f
     private var displayId = -1
@@ -86,7 +80,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 ui.post {
                     if (gone) { leave(); return@post }
                     rot = r
-                    val base = (if (landscape) "Landscape" else "Portrait") + " · ${dw}x${dh}" +
+                    val pk = pkgOnDisplay
+                    val t0 = if (pk != null) Vd.sessionStart(this@ViewerActivity, pk) else null
+                    val up = if (t0 != null) {
+                        val m = ((System.currentTimeMillis() - t0) / 60000L).coerceAtLeast(0)
+                        "Running " + (if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m") + " · "
+                    } else ""
+                    val base = up + (if (landscape) "Landscape" else "Portrait") + " · ${dw}x${dh}" +
                         (if (rot != 0) " · rotated ${rot * 90}°" else "")
                     // Only touch the view when something changed: re-setting the same text still
                     // triggers a layout pass, which shows up as a hitch once a second.
@@ -452,7 +452,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     override fun onPause() {
         ui.removeCallbacks(poll)
-        ui.removeCallbacks(panelTick)
         super.onPause()
     }
 
@@ -497,7 +496,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         barView.visibility = v
         ruleView.visibility = v
         bubble.visibility = if (on) View.VISIBLE else View.GONE
-        closePanel()
         rootView.requestApplyInsets()
         if (on) {
             ui.post { placeBubble() }
@@ -511,7 +509,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun onBubbleOrPanel(x: Float, y: Float): Boolean {
         if (!fullscreen) return false
-        if (panelOpen) return true
         val r = Rect()
         if (!bubble.getGlobalVisibleRect(r)) return false
         r.inset(-Ui.dp(this, 12), -Ui.dp(this, 12))
@@ -549,7 +546,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         bubbleRight = AppSettings.bubbleRight(this)
         bubbleFy = AppSettings.bubbleY(this)
         val size = Ui.dp(this, 44)
-        bubble = IconView(this, IconView.FULLSCREEN, 44, interactive = false)
+        bubble = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
         bubble.tint = Color.WHITE
         bubble.alpha = 0.75f
         bubble.elevation = Ui.dpf(this, 6f)
@@ -571,7 +568,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) togglePanel() else {
+                    if (!moved) setFullscreen(false) else {
                         bubbleRight = v.x + v.width / 2f > box.width / 2f
                         bubbleFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)
                         AppSettings.setBubble(this, bubbleRight, bubbleFy)
@@ -582,109 +579,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             true
         }
 
-        // Panel over a see-through layer that closes it when tapped.
-        scrim = FrameLayout(this)
-        scrim.setBackgroundColor(Color.argb(90, 0, 0, 0))
-        scrim.visibility = View.GONE
-        scrim.setOnClickListener { closePanel() }
-        val card = LinearLayout(this)
-        card.orientation = LinearLayout.VERTICAL
-        card.background = Ui.shape(Ui.SURFACE, Ui.dpf(this, 20f), Ui.hair(), 1)
-        val pad = Ui.dp(this, 18)
-        card.setPadding(pad, pad, pad, pad)
-        card.isClickable = true // taps on the card don't fall through to the scrim
-        panelTitle = Ui.text(this, "", 17f, Ui.TEXT, bold = true)
-        panelTitle.isSingleLine = true
-        panelTitle.ellipsize = TextUtils.TruncateAt.END
-        panelTime = Ui.text(this, "", 13f, Ui.MUTED)
-        panelStats = Ui.text(this, "", 13f, Ui.MUTED)
-        panelBatt = Ui.text(this, "", 13f, Ui.MUTED)
-        for (t in listOf(panelTime, panelStats, panelBatt)) t.fontFeatureSettings = "tnum"
-        card.addView(panelTitle)
-        card.addView(panelTime)
-        card.addView(panelStats)
-        card.addView(panelBatt)
-        fun compact(b: TextView): TextView {
-            b.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
-            b.isSingleLine = true
-            b.minHeight = Ui.dp(this, 48)
-            return b
-        }
-        fun row(vararg bs: TextView) {
-            val r = LinearLayout(this)
-            r.orientation = LinearLayout.HORIZONTAL
-            for ((i, b) in bs.withIndex()) {
-                val lp = LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f)
-                if (i > 0) lp.leftMargin = Ui.dp(this, 8)
-                r.addView(compact(b), lp)
-            }
-            val lp = LinearLayout.LayoutParams(-1, -2)
-            lp.topMargin = Ui.dp(this, 10)
-            card.addView(r, lp)
-        }
-        row(Ui.button(this, "Keyboard", Ui.Kind.TONAL) { closePanel(); toggleKeyboard() },
-            Ui.button(this, "Main menu", Ui.Kind.TONAL) { leave() })
-        row(Ui.button(this, "Exit full screen", Ui.Kind.FILLED) { setFullscreen(false) })
-        scrim.addView(card, FrameLayout.LayoutParams(Ui.dp(this, 300), -2, Gravity.CENTER))
-
-        box.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         box.addView(bubble, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START))
-        box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (fullscreen && !panelOpen) placeBubble() }
-    }
-
-    private fun togglePanel() { if (panelOpen) closePanel() else openPanel() }
-
-    private fun openPanel() {
-        panelOpen = true
-        scrim.visibility = View.VISIBLE
-        bubble.visibility = View.GONE
-        panelTick.run()
-    }
-
-    private fun closePanel() {
-        if (!::scrim.isInitialized) return
-        panelOpen = false
-        ui.removeCallbacks(panelTick)
-        scrim.visibility = View.GONE
-        if (fullscreen) bubble.visibility = View.VISIBLE
-    }
-
-    /** Refreshes the panel's numbers every few seconds while it is open. */
-    private val panelTick = object : Runnable {
-        override fun run() {
-            if (!panelOpen) return
-            val pkg = pkgOnDisplay
-            panelTitle.text = titleView.text
-            val start = if (pkg != null) Vd.sessionStart(this@ViewerActivity, pkg) else null
-            if (start != null) {
-                val m = ((System.currentTimeMillis() - start) / 60000L).coerceAtLeast(0)
-                panelTime.text = "Running " + (if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m")
-                panelTime.visibility = View.VISIBLE
-            } else panelTime.visibility = View.GONE
-            if (AppSettings.showBattTemp(this@ViewerActivity)) {
-                val b = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                if (b != null) {
-                    val lvl = b.getIntExtra("level", -1) * 100 / b.getIntExtra("scale", 100).coerceAtLeast(1)
-                    val t = b.getIntExtra("temperature", 0) / 10.0
-                    panelBatt.text = "Battery $lvl% · ${"%.1f".format(t)}°C"
-                    panelBatt.visibility = View.VISIBLE
-                } else panelBatt.visibility = View.GONE
-            } else panelBatt.visibility = View.GONE
-            if (AppSettings.showStats(this@ViewerActivity) && pkg != null) {
-                panelStats.visibility = View.VISIBLE
-                if (panelStats.text.isEmpty()) panelStats.text = "Memory and CPU…"
-                Thread {
-                    val st = Vd.appStats(listOf(pkg))[pkg]
-                    ui.post {
-                        if (!panelOpen) return@post
-                        val mem = st?.memMb?.let { "$it MB" } ?: "—"
-                        val cpu = st?.cpu?.let { "%.0f%%".format(it) } ?: "—"
-                        panelStats.text = "Memory $mem · CPU $cpu"
-                    }
-                }.start()
-            } else panelStats.visibility = View.GONE
-            ui.postDelayed(this, 3000)
-        }
+        box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (fullscreen) placeBubble() }
     }
 
     private fun fit() {
