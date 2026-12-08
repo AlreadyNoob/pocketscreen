@@ -500,10 +500,33 @@ class MainActivity : Activity() {
     private fun askLaunch(pkg: String, landscape: Boolean, go: () -> Unit) {
         val name = Apps.label(this, pkg)
         val sz = Vd.sizeFor(this, landscape, Vd.appCfg(this, pkg))
+        val hz = AppSettings.effectiveRefreshRate(this, pkg)
         Ui.sheet(this) { body, dlg ->
-            body.addView(Ui.text(this, "Launch $name?", 22f, Ui.TEXT, bold = true))
-            Ui.add(body, Ui.text(this, "It starts on a hidden display: ${if (landscape) "landscape" else "portrait"}, " +
-                "${sz.first}x${sz.second}, ${sz.third} DPI.", 14f, Ui.MUTED), top = 4)
+            // App icon next to the question, like the app's row in the list.
+            val head = LinearLayout(this)
+            head.orientation = LinearLayout.HORIZONTAL
+            head.gravity = android.view.Gravity.CENTER_VERTICAL
+            head.addView(appIcon(pkg), LinearLayout.LayoutParams(dp(52), dp(52)))
+            val title = Ui.text(this, "Launch $name?", 22f, Ui.TEXT, bold = true)
+            val tp = LinearLayout.LayoutParams(0, -2, 1f)
+            tp.leftMargin = dp(14)
+            head.addView(title, tp)
+            body.addView(head)
+            Ui.add(body, Ui.text(this, "$name opens on a hidden display, so it won't take over your screen. " +
+                "You can open it from here whenever you want to see it.", 14f, Ui.MUTED), top = 12)
+            // The display it will get, as small tags instead of one run-on line.
+            val tags = LinearLayout(this)
+            tags.orientation = LinearLayout.HORIZONTAL
+            for (label in listOf(if (landscape) "Landscape" else "Portrait", "${sz.first}x${sz.second}", "${sz.third} DPI",
+                if (hz > 0) "$hz Hz" else "Auto refresh")) {
+                val p = Ui.pill(this, label, Ui.MUTED, Ui.SURFACE2, 11f)
+                p.isSingleLine = true
+                p.setPadding(dp(8), dp(3), dp(8), dp(3))
+                val lp = LinearLayout.LayoutParams(-2, -2)
+                if (tags.childCount > 0) lp.leftMargin = dp(5)
+                tags.addView(p, lp)
+            }
+            Ui.add(body, tags, top = 12)
             Ui.add(body, Ui.button(this, "Launch", Ui.Kind.FILLED) { dlg.dismiss(); go() }, top = 16)
             Ui.add(body, Ui.button(this, "Cancel", Ui.Kind.TEXT) { dlg.dismiss() }, top = 4)
         }

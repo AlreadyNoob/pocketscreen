@@ -161,11 +161,11 @@ object Vd {
      * that "mute this app" tools use) and the TAKE_AUDIO_FOCUS one, so it can't pause other apps' audio. Returns the shell output for the log.
      */
     private fun applyAudio(pkg: String, muted: Boolean): String {
-        val set = exec("cmd appops set $pkg PLAY_AUDIO ${if (muted) "deny" else "allow"}")
+        val set = exec("cmd appops set $pkg PLAY_AUDIO ${if (muted) "deny" else "default"}")
         // A muted app must also not take audio focus: otherwise it still pauses the music or video that is
         // playing in another app, even though it makes no sound itself. "ignore" makes the request come back as
         // plainly refused. "deny" makes Android throw an error into the app on every request, and some apps
-        // that retry on errors then stutter badly. Unmuting puts the setting back to the default.
+        // that retry on errors then stutter badly. Unmuting puts both settings back to the default, so an unmuted app is exactly as if PocketScreen never touched its sound.
         exec("cmd appops set $pkg TAKE_AUDIO_FOCUS ${if (muted) "ignore" else "default"}")
         val now = exec("cmd appops get $pkg PLAY_AUDIO").trim()
         val focus = exec("cmd appops get $pkg TAKE_AUDIO_FOCUS").trim()
@@ -193,7 +193,7 @@ object Vd {
             .ifEmpty { "No muted apps." }
 
     /** Re-applies the saved sound state; used shortly after launch, once the app's process exists. */
-    fun syncAudio(ctx: Context, pkg: String): String = applyAudio(pkg, isMuted(ctx, pkg))
+    fun syncAudio(ctx: Context, pkg: String): String = if (isMuted(ctx, pkg)) applyAudio(pkg, true) else ""
 
     /** Force-stops an app and returns its sound to normal. */
     fun stopApp(ctx: Context, pkg: String): String {
