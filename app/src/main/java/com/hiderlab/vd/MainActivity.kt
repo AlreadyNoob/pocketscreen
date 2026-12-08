@@ -1478,6 +1478,17 @@ class MainActivity : Activity() {
                 }
             ))
 
+            section("Sound", listOf(
+                settingsToggle("Allow audio focus while muted",
+                    "A muted app is normally refused audio focus so it can't pause other apps' audio. Turn this on if the app misbehaves when refused. It stays silent, but it can pause other apps' audio.",
+                    AppSettings.audioFocus(this, pkg)) {
+                    AppSettings.setAudioFocus(this, pkg, it)
+                    val c = applicationContext
+                    // Apply now if the app is muted and running; otherwise it applies at the next launch.
+                    Thread { if (Vd.isMuted(c, pkg) && Vd.liveSessionPkgs(c).contains(pkg)) Vd.setMuted(c, pkg, true) }.start()
+                }
+            ))
+
             section("Viewer", listOf(
                 settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",

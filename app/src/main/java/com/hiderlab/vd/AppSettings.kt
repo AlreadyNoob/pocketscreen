@@ -59,6 +59,10 @@ object AppSettings {
     fun fullscreen(c: Context, pkg: String): Boolean = p(c).getBoolean("fs_$pkg", false)
     fun setFullscreen(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fs_$pkg", on).apply() }
 
+    /** A muted app may still take audio focus. Off by default; when on, the app can pause other apps' audio. */
+    fun audioFocus(c: Context, pkg: String): Boolean = p(c).getBoolean("audio_focus_$pkg", false)
+    fun setAudioFocus(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("audio_focus_$pkg", on).apply() }
+
     /** Where the full screen bubble rests: which side, and how far down (0..1). */
     fun bubbleRight(c: Context): Boolean = p(c).getBoolean("bubble_right", true)
     fun bubbleY(c: Context): Float = p(c).getFloat("bubble_y", 0.25f)
