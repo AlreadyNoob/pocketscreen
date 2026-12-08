@@ -521,7 +521,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun placeBubble() {
         if (!::bubble.isInitialized || box.width <= 0) return
         val size = Ui.dp(this, 44)
-        val m = Ui.dp(this, 6)
+        val m = Ui.dp(this, 12)
         bubble.x = if (bubbleRight) (box.width - size - m).toFloat() else m.toFloat()
         bubble.y = (bubbleFy * (box.height - size)).coerceIn(0f, (box.height - size).toFloat().coerceAtLeast(0f))
     }
@@ -532,8 +532,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val size = Ui.dp(this, 44)
         bubble = IconView(this, IconView.FULLSCREEN, 44, interactive = false)
         bubble.tint = Color.WHITE
-        bubble.alpha = 0.75f
-        bubble.background = Ui.shape(Color.argb(170, 20, 24, 30), Ui.dpf(this, 22f), Color.argb(90, 255, 255, 255), 1)
+        bubble.alpha = 0.9f
+        bubble.elevation = Ui.dpf(this, 6f)
+        bubble.background = Ui.shape(Color.argb(215, 24, 28, 34), Ui.dpf(this, 22f), Color.argb(200, 255, 255, 255), Ui.dp(this, 1))
         bubble.contentDescription = "Full screen controls"
         bubble.visibility = View.GONE
         var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f; var moved = false
@@ -600,9 +601,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             lp.topMargin = Ui.dp(this, 10)
             card.addView(r, lp)
         }
-        row(Ui.button(this, "Back", Ui.Kind.TONAL) { closePanel(); sendBack() },
-            Ui.button(this, "Keyboard", Ui.Kind.TONAL) { closePanel(); toggleKeyboard() })
-        row(Ui.button(this, "Main menu", Ui.Kind.TONAL) { leave() })
+        row(Ui.button(this, "Keyboard", Ui.Kind.TONAL) { closePanel(); toggleKeyboard() },
+            Ui.button(this, "Main menu", Ui.Kind.TONAL) { leave() })
         row(Ui.button(this, "Exit full screen", Ui.Kind.FILLED) { setFullscreen(false) })
         scrim.addView(card, FrameLayout.LayoutParams(Ui.dp(this, 300), -2, Gravity.CENTER))
 
