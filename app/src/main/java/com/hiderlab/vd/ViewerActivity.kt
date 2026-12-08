@@ -531,10 +531,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         bubbleFy = AppSettings.bubbleY(this)
         val size = Ui.dp(this, 44)
         bubble = IconView(this, IconView.FULLSCREEN, 44, interactive = false)
-        bubble.tint = Color.WHITE
-        bubble.alpha = 0.9f
+        // Light with a dark rim, so it shows over both dark and bright parts of an app.
+        bubble.tint = Color.rgb(20, 24, 30)
+        bubble.alpha = 0.92f
         bubble.elevation = Ui.dpf(this, 6f)
-        bubble.background = Ui.shape(Color.argb(215, 24, 28, 34), Ui.dpf(this, 22f), Color.argb(200, 255, 255, 255), Ui.dp(this, 1))
+        bubble.background = Ui.shape(Color.argb(240, 245, 247, 250), Ui.dpf(this, 22f), Color.rgb(20, 24, 30), Ui.dp(this, 2))
         bubble.contentDescription = "Full screen controls"
         bubble.visibility = View.GONE
         var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f; var moved = false
