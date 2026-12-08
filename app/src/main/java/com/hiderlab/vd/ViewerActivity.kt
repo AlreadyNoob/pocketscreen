@@ -53,6 +53,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private lateinit var subView: TextView
     private lateinit var kbIcon: IconView
     private lateinit var barView: View
+    private lateinit var rootView: View
     private lateinit var ruleView: View
     private lateinit var bubble: IconView
     private lateinit var scrim: FrameLayout
@@ -149,7 +150,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             // Only on the shown -> hidden change, so a keyboard that is still opening isn't cancelled.
             if (wasVisible && !visible && ::sv.isInitialized && suppressKb) setEditor(false)
             if (::kbIcon.isInitialized) kbIcon.tint = if (visible) Ui.ACCENT else Ui.TEXT
-        }, onInsets = { ins ->
+        }, edgeToEdge = { fullscreen }, onInsets = { ins ->
             // For the debug log only: when do the system bars show up?
             if (Build.VERSION.SDK_INT >= 30) {
                 val shown = ins.isVisible(WindowInsets.Type.statusBars()) || ins.isVisible(WindowInsets.Type.navigationBars())
@@ -196,6 +197,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         rule.setBackgroundColor(Ui.hair())
         root.addView(rule, LinearLayout.LayoutParams(-1, 1))
         barView = bar
+        rootView = root
         ruleView = rule
 
         // ---- the display itself ----
@@ -496,6 +498,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         ruleView.visibility = v
         bubble.visibility = if (on) View.VISIBLE else View.GONE
         closePanel()
+        rootView.requestApplyInsets()
         if (on) {
             ui.post { placeBubble() }
             val c = getSharedPreferences("hints", MODE_PRIVATE)
@@ -579,13 +582,19 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         card.addView(panelTime)
         card.addView(panelStats)
         card.addView(panelBatt)
+        fun compact(b: TextView): TextView {
+            b.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
+            b.isSingleLine = true
+            b.minHeight = Ui.dp(this, 48)
+            return b
+        }
         fun row(vararg bs: TextView) {
             val r = LinearLayout(this)
             r.orientation = LinearLayout.HORIZONTAL
             for ((i, b) in bs.withIndex()) {
-                val lp = LinearLayout.LayoutParams(0, -2, 1f)
+                val lp = LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f)
                 if (i > 0) lp.leftMargin = Ui.dp(this, 8)
-                r.addView(b, lp)
+                r.addView(compact(b), lp)
             }
             val lp = LinearLayout.LayoutParams(-1, -2)
             lp.topMargin = Ui.dp(this, 10)
@@ -593,8 +602,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
         row(Ui.button(this, "Back", Ui.Kind.TONAL) { closePanel(); sendBack() },
             Ui.button(this, "Keyboard", Ui.Kind.TONAL) { closePanel(); toggleKeyboard() })
-        row(Ui.button(this, "Main menu", Ui.Kind.TONAL) { leave() },
-            Ui.button(this, "Exit full screen", Ui.Kind.FILLED) { setFullscreen(false) })
+        row(Ui.button(this, "Main menu", Ui.Kind.TONAL) { leave() })
+        row(Ui.button(this, "Exit full screen", Ui.Kind.FILLED) { setFullscreen(false) })
         scrim.addView(card, FrameLayout.LayoutParams(Ui.dp(this, 300), -2, Gravity.CENTER))
 
         box.addView(scrim, FrameLayout.LayoutParams(-1, -1))

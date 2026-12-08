@@ -366,9 +366,13 @@ object Ui {
 
     /** Pads [v] by the system bars / cutout (and optionally the keyboard) so content is never covered. */
     fun applyInsets(v: View, ime: Boolean = false, onIme: ((visible: Boolean, height: Int) -> Unit)? = null,
-                    onInsets: ((WindowInsets) -> Unit)? = null) {
+                    onInsets: ((WindowInsets) -> Unit)? = null, edgeToEdge: () -> Boolean = { false }) {
         v.setOnApplyWindowInsetsListener { view, ins ->
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (edgeToEdge() && Build.VERSION.SDK_INT >= 30) {
+                // Only the keyboard takes space; bars and cutouts are drawn under.
+                view.setPadding(0, 0, 0, if (ime) ins.getInsets(WindowInsets.Type.ime()).bottom else 0)
+                onIme?.invoke(ins.isVisible(WindowInsets.Type.ime()), ins.getInsets(WindowInsets.Type.ime()).bottom)
+            } else if (Build.VERSION.SDK_INT >= 30) {
                 var types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
                 if (ime) types = types or WindowInsets.Type.ime()
                 val i = ins.getInsets(types)
