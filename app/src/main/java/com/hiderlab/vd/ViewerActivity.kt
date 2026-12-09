@@ -47,6 +47,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var edgeStartY = 0f
     private var edgeFromLeft = false
     private var pkgOnDisplay: String? = null
+    private var muted = false
+    private lateinit var muteIcon: IconView
     private var lastSub = ""
     private lateinit var box: FrameLayout
     private lateinit var titleView: TextView
@@ -81,6 +83,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                     if (gone) { leave(); return@post }
                     rot = r
                     val pk = pkgOnDisplay
+                    if (pk != null) { val m = Vd.isMuted(this@ViewerActivity, pk); if (m != muted) showMuted(m) }
                     val t0 = if (pk != null) Vd.sessionStart(this@ViewerActivity, pk) else null
                     val up = if (t0 != null) {
                         val m = ((System.currentTimeMillis() - t0) / 60000L).coerceAtLeast(0)
@@ -158,19 +161,30 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             }
         })
 
-        // ---- top bar: back arrow, title, keyboard toggle ----
+        // ---- top bar: back, title, then four same-size boxed buttons: mute, full screen, keyboard ----
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setBackgroundColor(Ui.BG)
+        bar.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
+        val box40 = Ui.dp(this, 40)
+        val gapBtn = Ui.dp(this, 6)
+        fun boxed(kind: Int, desc: String, onClick: () -> Unit): IconView {
+            val b = IconView(this, kind, 40, interactive = false)
+            b.background = Ui.surface(this, 12, clickable = true)
+            b.isClickable = true
+            b.isFocusable = true
+            b.contentDescription = desc
+            b.setOnClickListener { onClick() }
+            return b
+        }
 
-        val back = IconView(this, IconView.BACK)
-        back.contentDescription = "Back to main menu"
-        back.setOnClickListener { leave() }
-        bar.addView(back, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
+        val back = boxed(IconView.BACK, "Back to main menu") { leave() }
+        bar.addView(back, LinearLayout.LayoutParams(box40, box40))
 
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
+        titles.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0)
         titleView = Ui.text(this, "Display #$displayId", 16f, Ui.TEXT, bold = true)
         titleView.isSingleLine = true
         titleView.ellipsize = TextUtils.TruncateAt.END
@@ -182,16 +196,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         titles.addView(subView)
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
 
-        val fsIcon = IconView(this, IconView.FULLSCREEN)
-        fsIcon.contentDescription = "Full screen"
-        fsIcon.setOnClickListener { fsDecided = true; setFullscreen(true) }
-        bar.addView(fsIcon, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
+        muteIcon = boxed(IconView.VOLUME, "Mute or unmute this app") { toggleMute() }
+        bar.addView(muteIcon, LinearLayout.LayoutParams(box40, box40))
 
-        kbIcon = IconView(this, IconView.KEYBOARD)
-        kbIcon.contentDescription = "Toggle keyboard"
-        kbIcon.setOnClickListener { toggleKeyboard() }
-        bar.addView(kbIcon, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
-        root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 48)))
+        val fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
+        bar.addView(fsIcon, LinearLayout.LayoutParams(box40, box40).apply { leftMargin = gapBtn })
+
+        kbIcon = boxed(IconView.KEYBOARD, "Toggle keyboard") { toggleKeyboard() }
+        bar.addView(kbIcon, LinearLayout.LayoutParams(box40, box40).apply { leftMargin = gapBtn })
+        root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 52)))
         // hairline between the bar and the display
         val rule = View(this)
         rule.setBackgroundColor(Ui.hair())
@@ -475,8 +488,29 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }.start()
     }
 
+    private fun showMuted(m: Boolean) {
+        muted = m
+        if (::muteIcon.isInitialized) {
+            muteIcon.setKind(if (m) IconView.MUTED else IconView.VOLUME)
+            muteIcon.tint = if (m) Ui.BAD else Ui.TEXT
+        }
+    }
+
+    private fun toggleMute() {
+        val pk = pkgOnDisplay
+        if (pk == null) {
+            Toast.makeText(this, "App not detected on this display yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val want = !muted
+        showMuted(want)
+        val app = applicationContext
+        Thread { Vd.setMuted(app, pk, want) }.start()
+    }
+
     private fun applyPerApp(pkg: String) {
         pkgOnDisplay = pkg
+        showMuted(Vd.isMuted(this, pkg))
         if (!fsDecided) {
             fsDecided = true
             if (AppSettings.fullscreen(this, pkg)) setFullscreen(true)

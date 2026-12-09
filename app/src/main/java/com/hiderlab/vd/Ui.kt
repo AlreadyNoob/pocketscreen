@@ -470,7 +470,9 @@ object Ui {
 }
 
 /** Line icons drawn with a Canvas, so there are no drawable resources to ship. */
-class IconView(ctx: Context, private val kind: Int, private val sizeDp: Int = 48, interactive: Boolean = true) : View(ctx) {
+class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48, interactive: Boolean = true) : View(ctx) {
+    fun setKind(k: Int) { if (k != kind) { kind = k; invalidate() } }
+
     companion object {
         const val BACK = 0
         const val KEYBOARD = 1
