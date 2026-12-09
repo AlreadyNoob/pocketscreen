@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -65,6 +66,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var fsDecided = false
     private var bubbleRight = true
     private var bubbleFy = 0.25f
+    private var bubbleDragging = false
     private var displayId = -1
     private var dw = 720
     private var dh = 1280
@@ -150,6 +152,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             window.attributes = lp
         }
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        // A translucent window lets the display view punch its own hole in the same frame it draws, so the
+        // overlays (the full screen bubble) move with no stale dark rectangles behind them.
+        window.setFormat(PixelFormat.TRANSLUCENT)
 
         backControls = AppSettings.backGesture(this)
         // Back gestures go to the app on the display (or are swallowed if turned off in Settings).
@@ -234,6 +239,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         // ---- the display itself ----
         box = FrameLayout(this)
         sv = InputSurfaceView(this)
+        sv.setWillNotDraw(false)
         sv.sink = this
         suppressKb = AppSettings.suppressKeyboard(this)
         if (suppressKb) sv.editorAllowed = false
@@ -575,23 +581,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     }
 
     private fun placeBubble() {
-        if (!::bubble.isInitialized || box.width <= 0) return
+        if (!::bubble.isInitialized || box.width <= 0 || bubbleDragging) return
         val size = Ui.dp(this, 44)
         val m = Ui.dp(this, 12)
         val (cl, cr) = cutoutSides()
         bubble.x = if (bubbleRight) (box.width - size - m - cr).toFloat() else (m + cl).toFloat()
         bubble.y = (bubbleFy * (box.height - size)).coerceIn(0f, (box.height - size).toFloat().coerceAtLeast(0f))
-        refreshHole()
-    }
-
-    /**
-     * The window tells the system which parts of it are see-through (where the display shows). That
-     * area is worked out when the layout runs and skips the bubble only where it was then. Moving the
-     * bubble with x/y doesn't redo it, so the bubble stayed visible only inside its old spot. Ask for a
-     * fresh calculation after every move.
-     */
-    private fun refreshHole() {
-        if (::bubble.isInitialized) box.requestTransparentRegion(bubble)
     }
 
     private fun buildOverlay() {
@@ -600,8 +595,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val size = Ui.dp(this, 44)
         bubble = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
         bubble.tint = Color.WHITE
-        bubble.alpha = 0.75f
-        bubble.elevation = Ui.dpf(this, 6f)
+        bubble.alpha = AppSettings.exitOpacity(this) / 100f
         bubble.background = Ui.shape(Color.argb(170, 20, 24, 30), Ui.dpf(this, 22f), Color.argb(90, 255, 255, 255), 1)
         bubble.contentDescription = "Full screen controls"
         bubble.visibility = View.GONE
@@ -611,15 +605,16 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { dx = v.x - e.rawX; dy = v.y - e.rawY; sx = e.rawX; sy = e.rawY; moved = false }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) moved = true
+                    if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) { moved = true; bubbleDragging = true }
                     if (moved) {
                         val (cl, cr) = cutoutSides()
                         v.x = (e.rawX + dx).coerceIn(cl.toFloat(), (box.width - v.width - cr).toFloat())
                         v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).toFloat())
-                        refreshHole()
                     }
                 }
+                MotionEvent.ACTION_CANCEL -> { bubbleDragging = false; placeBubble() }
                 MotionEvent.ACTION_UP -> {
+                    bubbleDragging = false
                     if (!moved) setFullscreen(false) else {
                         bubbleRight = v.x + v.width / 2f > box.width / 2f
                         bubbleFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)

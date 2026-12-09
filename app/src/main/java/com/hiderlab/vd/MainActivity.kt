@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -29,6 +30,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
@@ -1388,6 +1390,56 @@ class MainActivity : Activity() {
         return row
     }
 
+    /** Opacity of the "exit full screen" bubble: a row that opens a slider, 0% (invisible) to 100%. */
+    private fun settingsOpacity(): View {
+        val title = "Exit full screen button"
+        var value = AppSettings.exitOpacity(this)
+        fun label(v: Int) = if (v == 0) "Invisible" else "$v%"
+        val pill = Ui.text(this, label(value), 13f, Ui.TEXT, bold = true)
+        pill.setPadding(dp(14), dp(7), dp(14), dp(7))
+        pill.setTextColor(Ui.MUTED)
+        pill.background = Ui.shape(Ui.SURFACE2, Ui.dpf(this, 16f))
+        val row = settingRowBase(title, null, pill)
+        row.setOnClickListener {
+            Ui.sheet(this, 0f) { body, dlg ->
+                body.addView(Ui.text(this, title, 22f, Ui.TEXT, bold = true))
+                Ui.add(body, Ui.text(this,
+                    "How visible the bubble is in full screen. Even when invisible it stays where you left it, and tapping that spot leaves full screen. Takes effect the next time you open the viewer.",
+                    13f, Ui.MUTED), top = 2)
+                val preview = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
+                preview.tint = Color.WHITE
+                preview.background = Ui.shape(Color.argb(170, 20, 24, 30), Ui.dpf(this, 22f), Color.argb(90, 255, 255, 255), 1)
+                preview.alpha = value / 100f
+                val pv = FrameLayout(this)
+                pv.background = Ui.shape(Ui.SURFACE2, Ui.dpf(this, 16f))
+                pv.addView(preview, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+                Ui.add(body, pv, top = 16, h = dp(84))
+                val shown = Ui.text(this, label(value), 15f, Ui.TEXT, bold = true)
+                shown.gravity = Gravity.CENTER
+                Ui.add(body, shown, top = 12)
+                val bar = SeekBar(this)
+                bar.max = 20
+                bar.progress = value / 5
+                bar.progressTintList = ColorStateList.valueOf(Ui.ACCENT)
+                bar.thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
+                bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(b: SeekBar, p: Int, fromUser: Boolean) {
+                        value = p * 5
+                        shown.text = label(value)
+                        preview.alpha = value / 100f
+                        pill.text = label(value)
+                        AppSettings.setExitOpacity(this@MainActivity, value)
+                    }
+                    override fun onStartTrackingTouch(b: SeekBar) {}
+                    override fun onStopTrackingTouch(b: SeekBar) {}
+                })
+                Ui.add(body, bar, top = 8)
+                Ui.add(body, Ui.button(this, "Done", Ui.Kind.FILLED) { dlg.dismiss() }, top = 16)
+            }
+        }
+        return row
+    }
+
     /**
      * A per-app switch that normally follows Settings. [current] is -1 (follow Settings), 0 or 1.
      * The list offers only two choices: follow Settings (shown with its value) or the opposite.
@@ -1562,6 +1614,9 @@ class MainActivity : Activity() {
                     AppSettings.setSuppressKeyboard(this, it)
                 }
             ))
+            section("Full screen", listOf(
+                settingsOpacity()
+            ), "The floating button that leaves full screen. Drag it anywhere.")
             section("Updates", listOf(
                 settingsRow("Check for updates", "You have $versionName") { checkUpdatesNow() },
                 settingsToggle("Check automatically", "Looks for a new release on GitHub at most twice a day.", Updater.autoEnabled(this)) {

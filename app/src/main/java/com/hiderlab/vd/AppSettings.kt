@@ -101,4 +101,8 @@ object AppSettings {
     /** Ask "Launch X?" before Quick launch or a Relaunch button starts an app. Off by default: quick launch is meant to be one tap. */
     fun confirmLaunch(c: Context): Boolean = p(c).getBoolean("confirm_launch", false)
     fun setConfirmLaunch(c: Context, on: Boolean) { p(c).edit().putBoolean("confirm_launch", on).apply() }
+
+    /** How visible the "exit full screen" bubble is, 0 (invisible) to 100. */
+    fun exitOpacity(c: Context): Int = p(c).getInt("exit_opacity", 75).coerceIn(0, 100)
+    fun setExitOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_opacity", v.coerceIn(0, 100)).apply() }
 }
