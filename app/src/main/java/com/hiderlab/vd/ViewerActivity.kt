@@ -10,7 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -85,25 +88,40 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                     val pk = pkgOnDisplay
                     if (pk != null) { val m = Vd.isMuted(this@ViewerActivity, pk); if (m != muted) showMuted(m) }
                     val t0 = if (pk != null) Vd.sessionStart(this@ViewerActivity, pk) else null
-                    val up = if (t0 != null) {
+                    val status = if (t0 != null) {
                         val m = ((System.currentTimeMillis() - t0) / 60000L).coerceAtLeast(0)
-                        "Running " + (if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m") + " · "
+                        "Running " + (if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m")
                     } else ""
-                    val base = up + (if (landscape) "Landscape" else "Portrait") + " · ${dw}x${dh}" +
-                        (if (rot != 0) " · rotated ${rot * 90}°" else "")
+                    val detail = (if (landscape) "Landscape" else "Portrait") + " ${dw}×${dh}" +
+                        (if (rot != 0) " (rotated ${rot * 90}°)" else "")
                     // Only touch the view when something changed: re-setting the same text still
                     // triggers a layout pass, which shows up as a hitch once a second.
                     val err = Vd.inputError.isNotEmpty()
-                    val txt = if (err) "Input error: ${Vd.inputError}" else base
-                    if (txt != lastSub) {
-                        lastSub = txt
+                    val key = if (err) "e:" + Vd.inputError else "$status\n$detail"
+                    if (key != lastSub) {
+                        lastSub = key
                         subView.setTextColor(if (err) Ui.BAD else Ui.MUTED)
-                        subView.text = txt
+                        subView.text = if (err) "Input error: ${Vd.inputError}" else subtitle(status, detail)
                     }
                 }
             }.start()
             ui.postDelayed(this, 1000)
         }
+    }
+
+    /**
+     * The line under the title: "Running 3m" in the accent colour, then the display details in the muted colour.
+     * Colour and a gap tell them apart, so there is no dot or bar between them. Like Material's app bar, it is one
+     * short, quiet line.
+     */
+    private fun subtitle(status: String, detail: String): CharSequence {
+        val sb = SpannableStringBuilder()
+        if (status.isNotEmpty()) {
+            sb.append(status)
+            sb.setSpan(ForegroundColorSpan(Ui.ACCENT), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append("\u2003")
+        }
+        return sb.append(detail)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,10 +185,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setBackgroundColor(Ui.BG)
         bar.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
-        val box40 = Ui.dp(this, 40)
+        val boxBtn = Ui.dp(this, 44)
         val gapBtn = Ui.dp(this, 6)
         fun boxed(kind: Int, desc: String, onClick: () -> Unit): IconView {
-            val b = IconView(this, kind, 40, interactive = false)
+            val b = IconView(this, kind, 44, interactive = false)
             b.background = Ui.surface(this, 12, clickable = true)
             b.isClickable = true
             b.isFocusable = true
@@ -180,7 +198,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
 
         val back = boxed(IconView.BACK, "Back to main menu") { leave() }
-        bar.addView(back, LinearLayout.LayoutParams(box40, box40))
+        bar.addView(back, LinearLayout.LayoutParams(boxBtn, boxBtn))
 
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
@@ -197,14 +215,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
 
         muteIcon = boxed(IconView.VOLUME, "Mute or unmute this app") { toggleMute() }
-        bar.addView(muteIcon, LinearLayout.LayoutParams(box40, box40))
+        bar.addView(muteIcon, LinearLayout.LayoutParams(boxBtn, boxBtn))
 
         val fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
-        bar.addView(fsIcon, LinearLayout.LayoutParams(box40, box40).apply { leftMargin = gapBtn })
+        bar.addView(fsIcon, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
 
         kbIcon = boxed(IconView.KEYBOARD, "Toggle keyboard") { toggleKeyboard() }
-        bar.addView(kbIcon, LinearLayout.LayoutParams(box40, box40).apply { leftMargin = gapBtn })
-        root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 52)))
+        bar.addView(kbIcon, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
+        root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 56)))
         // hairline between the bar and the display
         val rule = View(this)
         rule.setBackgroundColor(Ui.hair())
