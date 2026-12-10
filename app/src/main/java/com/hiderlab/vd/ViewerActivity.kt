@@ -369,17 +369,22 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     /**
      * The keyboard only attaches to a view that was already a text editor when it took focus. The display is
      * usually focused before the button is tapped (any touch on it focuses it), so the focus is given up and
-     * taken back first. If Android still refuses, it is asked again a moment later.
+     * taken back first, and Android gets a moment to register that before the keyboard is asked for. If it
+     * still refuses, it is asked again a moment later.
      */
     private fun showKeyboard(imm: InputMethodManager, attempt: Int) {
-        setEditor(true)
-        if (sv.hasFocus()) sv.clearFocus()
+        if (attempt == 0) {
+            setEditor(true)
+            if (sv.hasFocus()) sv.clearFocus()
+        }
         sv.requestFocus()
         imm.restartInput(sv)
-        val ok = imm.showSoftInput(sv, 0)
-        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.ime())
-        Debug.write("viewer: showSoftInput -> $ok (try ${attempt + 1})")
-        if (!ok && attempt < 2) ui.postDelayed({ if (!keyboardShowing()) showKeyboard(imm, attempt + 1) }, 150)
+        ui.post {
+            val ok = imm.showSoftInput(sv, 0)
+            if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.ime())
+            Debug.write("viewer: showSoftInput -> $ok (try ${attempt + 1})")
+            if (!ok && attempt < 2) ui.postDelayed({ if (!keyboardShowing()) showKeyboard(imm, attempt + 1) }, 150)
+        }
     }
 
     private fun setKb(on: Boolean) {
