@@ -63,6 +63,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private lateinit var moreIcon: IconView
     private var touchEnabled = true
     private var lastTouchHint = 0L
+    // Drag speed: how far each finger has moved from where it went down is scaled by this (1 = one to one).
+    private var dragGain = 1f
+    private val dragStart = android.util.SparseArray<FloatArray>()
     private lateinit var barView: View
     private lateinit var rootView: View
     private lateinit var ruleView: View
@@ -298,6 +301,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> masked
             else -> return true
         }
+        if (masked == MotionEvent.ACTION_DOWN) { dragGain = AppSettings.dragSpeed(this) / 100f; dragStart.clear() }
+        if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN) {
+            val k = e.actionIndex
+            dragStart.put(e.getPointerId(k), floatArrayOf(e.getX(k), e.getY(k)))
+        }
         // Every finger goes to the display, so multi-touch works.
         val n = e.pointerCount
         val ids = IntArray(n)
@@ -305,8 +313,23 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val ys = FloatArray(n)
         for (i in 0 until n) {
             ids[i] = e.getPointerId(i)
-            val bx = (e.getX(i) * dw / v.width).coerceIn(0f, (dw - 1).toFloat())
-            val by = (e.getY(i) * dh / v.height).coerceIn(0f, (dh - 1).toFloat())
+            var vx = e.getX(i)
+            var vy = e.getY(i)
+            // Drag speed: small movements (a tap's wobble) pass unchanged; past the touch slop the extra distance is scaled.
+            val s = if (dragGain != 1f) dragStart.get(ids[i]) else null
+            if (s != null) {
+                val dx = vx - s[0]
+                val dy = vy - s[1]
+                val d = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                val dead = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+                if (d > dead) {
+                    val k = (dead + (d - dead) * dragGain) / d
+                    vx = s[0] + dx * k
+                    vy = s[1] + dy * k
+                }
+            }
+            val bx = (vx * dw / v.width).coerceIn(0f, (dw - 1).toFloat())
+            val by = (vy * dh / v.height).coerceIn(0f, (dh - 1).toFloat())
             // buffer coordinates -> the display's rotated (logical) coordinates
             when (rot) {
                 1 -> { xs[i] = by; ys[i] = dw - 1 - bx }

@@ -114,6 +114,10 @@ object AppSettings {
     fun setFloatScale(c: Context, v: Int) { p(c).edit().putInt("float_scale", v.coerceIn(70, 150)).apply() }
     fun floatDp(c: Context): Int = Math.round(44f * floatScale(c) / 100f)
 
+    /** How far a drag on the viewer moves on the app compared with the finger, as a percentage (100 = one to one). */
+    fun dragSpeed(c: Context): Int = p(c).getInt("drag_speed", 100).coerceIn(25, 400)
+    fun setDragSpeed(c: Context, v: Int) { p(c).edit().putInt("drag_speed", v.coerceIn(25, 400)).apply() }
+
     /** Seconds without a touch before the exit bubble fades; 0 = it never fades. */
     fun exitFadeSecs(c: Context): Int = p(c).getInt("exit_fade_secs", 0).coerceIn(0, 60)
     fun setExitFadeSecs(c: Context, v: Int) { p(c).edit().putInt("exit_fade_secs", v.coerceIn(0, 60)).apply() }
