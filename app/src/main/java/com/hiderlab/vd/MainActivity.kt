@@ -307,10 +307,14 @@ class MainActivity : Activity() {
             "Permission" to (if (perm) Ui.OK else if (ping) Ui.WARN else Ui.BAD),
             "Service" to (if (connected) Ui.OK else if (perm) Ui.WARN else Ui.BAD)
         )
-        for ((label, color) in chips) {
-            val lp = LinearLayout.LayoutParams(-2, -2)
-            lp.rightMargin = dp(8)
-            chipsRow.addView(Ui.chip(this, color, label), lp)
+        // Three equal pills that fill the row, with their content centred.
+        for ((i, c) in chips.withIndex()) {
+            val chip = Ui.chip(this, c.second, c.first)
+            chip.gravity = Gravity.CENTER
+            chip.setPadding(dp(10), dp(7), dp(10), dp(7))
+            val lp = LinearLayout.LayoutParams(0, -2, 1f)
+            if (i < chips.size - 1) lp.rightMargin = dp(8)
+            chipsRow.addView(chip, lp)
         }
 
         helperView.text = when {
@@ -400,9 +404,21 @@ class MainActivity : Activity() {
             name.ellipsize = TextUtils.TruncateAt.END
             col.addView(name)
             col.addView(pkgText(pkg))
-            col.addView(Ui.text(this, "${if (landscape) "Landscape" else "Portrait"}, ${sz.first}x${sz.second}, ${sz.third} DPI, ${hzText(AppSettings.effectiveRefreshRate(this, pkg))}", 13f, Ui.MUTED)
-                .also { it.maxLines = 2; it.ellipsize = TextUtils.TruncateAt.END })
-            if (cfg != null) col.addView(Ui.text(this, "Custom settings", 12f, Ui.ACCENT))
+            fun pillRow(vararg labels: String): LinearLayout {
+                val r = LinearLayout(this)
+                r.orientation = LinearLayout.HORIZONTAL
+                for (l in labels) {
+                    val p = Ui.pill(this, l, Ui.MUTED, Ui.SURFACE2, 11f)
+                    p.isSingleLine = true
+                    p.setPadding(dp(8), dp(3), dp(8), dp(3))
+                    val lp = LinearLayout.LayoutParams(-2, -2)
+                    if (r.childCount > 0) lp.leftMargin = dp(5)
+                    r.addView(p, lp)
+                }
+                return r
+            }
+            Ui.add(col, pillRow(if (landscape) "Landscape" else "Portrait", "${sz.first}×${sz.second}"), top = 6)
+            Ui.add(col, pillRow("${sz.third} DPI", hzText(AppSettings.effectiveRefreshRate(this, pkg))), top = 4)
             val cp = LinearLayout.LayoutParams(0, -2, 1f)
             cp.leftMargin = dp(14)
             row.addView(col, cp)
