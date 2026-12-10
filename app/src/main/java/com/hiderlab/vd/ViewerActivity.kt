@@ -72,6 +72,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var bubbleRight = true
     private var bubbleFy = 0.25f
     private var bubbleDragging = false
+    private var bubbleLand: Boolean? = null
+
+    /** Fades the exit bubble once it has been left alone for the time set in Settings. */
+    private val fadeRun = Runnable {
+        if (!fullscreen || !::bubble.isInitialized) return@Runnable
+        val faded = minOf(AppSettings.exitFadedOpacity(this), AppSettings.exitOpacity(this))
+        bubble.animate().alpha(faded / 100f).setDuration(400).start()
+    }
     private var displayId = -1
     private var dw = 720
     private var dh = 1280
@@ -596,8 +604,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         ruleView.visibility = v
         bubble.visibility = if (on) View.VISIBLE else View.GONE
         rootView.requestApplyInsets()
+        if (!on) { ui.removeCallbacks(fadeRun); bubble.animate().cancel() }
         if (on) {
             ui.post { placeBubble() }
+            wakeBubble()
             val c = getSharedPreferences("hints", MODE_PRIVATE)
             if (!c.getBoolean("fs_hint", false)) {
                 c.edit().putBoolean("fs_hint", true).apply()
@@ -621,9 +631,26 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         return c.safeInsetLeft to c.safeInsetRight
     }
 
+    /** Brings the bubble back to its normal opacity and, unless a finger is on it, starts the countdown to fade it again. */
+    private fun wakeBubble(held: Boolean = false) {
+        if (!::bubble.isInitialized) return
+        ui.removeCallbacks(fadeRun)
+        bubble.animate().cancel()
+        bubble.alpha = AppSettings.exitOpacity(this) / 100f
+        val secs = AppSettings.exitFadeSecs(this)
+        if (fullscreen && !held && secs > 0) ui.postDelayed(fadeRun, secs * 1000L)
+    }
+
     private fun placeBubble() {
         if (!::bubble.isInitialized || box.width <= 0 || bubbleDragging) return
-        val size = Ui.dp(this, 44)
+        // Portrait and landscape each remember their own spot.
+        val land = box.width > box.height
+        if (bubbleLand != land) {
+            bubbleLand = land
+            bubbleRight = AppSettings.bubbleRight(this, land)
+            bubbleFy = AppSettings.bubbleY(this, land)
+        }
+        val size = bubble.layoutParams.width
         val m = Ui.dp(this, 12)
         val (cl, cr) = cutoutSides()
         bubble.x = if (bubbleRight) (box.width - size - m - cr).toFloat() else (m + cl).toFloat()
@@ -631,20 +658,19 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     }
 
     private fun buildOverlay() {
-        bubbleRight = AppSettings.bubbleRight(this)
-        bubbleFy = AppSettings.bubbleY(this)
-        val size = Ui.dp(this, 44)
-        bubble = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
+        val sizeDp = AppSettings.floatDp(this)
+        val size = Ui.dp(this, sizeDp)
+        bubble = IconView(this, IconView.EXIT_FULLSCREEN, sizeDp, interactive = false)
         bubble.tint = Color.WHITE
         bubble.alpha = AppSettings.exitOpacity(this) / 100f
-        bubble.background = Ui.shape(Color.argb(170, 20, 24, 30), Ui.dpf(this, 22f), Color.argb(90, 255, 255, 255), 1)
+        bubble.background = Ui.shape(Color.argb(170, 20, 24, 30), size / 2f, Color.argb(90, 255, 255, 255), 1)
         bubble.contentDescription = "Full screen controls"
         bubble.visibility = View.GONE
         var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f; var moved = false
         val slop = Ui.dp(this, 8)
         bubble.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { dx = v.x - e.rawX; dy = v.y - e.rawY; sx = e.rawX; sy = e.rawY; moved = false }
+                MotionEvent.ACTION_DOWN -> { dx = v.x - e.rawX; dy = v.y - e.rawY; sx = e.rawX; sy = e.rawY; moved = false; wakeBubble(held = true) }
                 MotionEvent.ACTION_MOVE -> {
                     if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) { moved = true; bubbleDragging = true }
                     if (moved) {
@@ -653,14 +679,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                         v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).toFloat())
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> { bubbleDragging = false; placeBubble() }
+                MotionEvent.ACTION_CANCEL -> { bubbleDragging = false; placeBubble(); wakeBubble() }
                 MotionEvent.ACTION_UP -> {
                     bubbleDragging = false
                     if (!moved) setFullscreen(false) else {
                         bubbleRight = v.x + v.width / 2f > box.width / 2f
                         bubbleFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)
-                        AppSettings.setBubble(this, bubbleRight, bubbleFy)
+                        AppSettings.setBubble(this, bubbleRight, bubbleFy, box.width > box.height)
                         placeBubble()
+                        wakeBubble()
                     }
                 }
             }

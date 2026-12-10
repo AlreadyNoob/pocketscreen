@@ -59,10 +59,17 @@ object AppSettings {
     fun audioFocus(c: Context, pkg: String): Boolean = p(c).getBoolean("audio_focus_$pkg", false)
     fun setAudioFocus(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("audio_focus_$pkg", on).apply() }
 
-    /** Where the full screen bubble rests: which side, and how far down (0..1). */
-    fun bubbleRight(c: Context): Boolean = p(c).getBoolean("bubble_right", true)
-    fun bubbleY(c: Context): Float = p(c).getFloat("bubble_y", 0.25f)
-    fun setBubble(c: Context, right: Boolean, y: Float) { p(c).edit().putBoolean("bubble_right", right).putFloat("bubble_y", y).apply() }
+    /**
+     * Where the full screen bubble rests: which side, and how far down (0..1). Portrait and landscape each keep their
+     * own spot; landscape follows the portrait spot until the bubble has been moved there once.
+     */
+    private fun bubbleKey(c: Context, base: String, land: Boolean) = if (land && p(c).contains(base + "_land")) base + "_land" else base
+    fun bubbleRight(c: Context, land: Boolean = false): Boolean = p(c).getBoolean(bubbleKey(c, "bubble_right", land), true)
+    fun bubbleY(c: Context, land: Boolean = false): Float = p(c).getFloat(bubbleKey(c, "bubble_y", land), 0.25f)
+    fun setBubble(c: Context, right: Boolean, y: Float, land: Boolean = false) {
+        val sfx = if (land) "_land" else ""
+        p(c).edit().putBoolean("bubble_right$sfx", right).putFloat("bubble_y$sfx", y).apply()
+    }
 
     /** Per-app auto-stop. -1 means "use the default from Settings", 0 means off. */
     fun appBattery(c: Context, pkg: String): Int = p(c).getInt("auto_bat_$pkg", -1)
@@ -101,6 +108,19 @@ object AppSettings {
     /** How visible the "exit full screen" bubble is, 0 (invisible) to 100. */
     fun exitOpacity(c: Context): Int = p(c).getInt("exit_opacity", 75).coerceIn(0, 100)
     fun setExitOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_opacity", v.coerceIn(0, 100)).apply() }
+
+    /** Size of the floating buttons as a percentage of the default 44 dp. */
+    fun floatScale(c: Context): Int = p(c).getInt("float_scale", 100).coerceIn(70, 150)
+    fun setFloatScale(c: Context, v: Int) { p(c).edit().putInt("float_scale", v.coerceIn(70, 150)).apply() }
+    fun floatDp(c: Context): Int = Math.round(44f * floatScale(c) / 100f)
+
+    /** Seconds without a touch before the exit bubble fades; 0 = it never fades. */
+    fun exitFadeSecs(c: Context): Int = p(c).getInt("exit_fade_secs", 0).coerceIn(0, 60)
+    fun setExitFadeSecs(c: Context, v: Int) { p(c).edit().putInt("exit_fade_secs", v.coerceIn(0, 60)).apply() }
+
+    /** How visible the exit bubble is once it has faded, 0 (invisible) to 100. */
+    fun exitFadedOpacity(c: Context): Int = p(c).getInt("exit_faded_opacity", 0).coerceIn(0, 100)
+    fun setExitFadedOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_faded_opacity", v.coerceIn(0, 100)).apply() }
 
     /** Per app: whether touches on the display reach the app. Off makes the viewer view-only. On by default. */
     fun touchInput(c: Context, pkg: String): Boolean = p(c).getBoolean("touch_$pkg", true)

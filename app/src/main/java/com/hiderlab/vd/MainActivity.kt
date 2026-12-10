@@ -1416,11 +1416,18 @@ class MainActivity : Activity() {
         return row
     }
 
-    /** Opacity of the "exit full screen" bubble: a row that opens a slider, 0% (invisible) to 100%. */
-    private fun settingsOpacity(): View {
-        val title = "Exit full screen button"
-        var value = AppSettings.exitOpacity(this)
-        fun label(v: Int) = if (v == 0) "Invisible" else "$v%"
+    private fun opLabel(v: Int) = if (v == 0) "Invisible" else "$v%"
+
+    /**
+     * A row that opens a slider sheet. The slider snaps between [stops]; [label] turns a value into text;
+     * [preview] optionally builds a picture above the slider and returns it with a function that updates it as
+     * the slider moves. The value is saved on every move.
+     */
+    private fun settingsSlider(
+        title: String, note: String, stops: List<Int>, current: Int, label: (Int) -> String,
+        preview: (() -> Pair<View, (Int) -> Unit>)? = null, save: (Int) -> Unit
+    ): View {
+        var value = current
         val pill = Ui.text(this, label(value), 13f, Ui.TEXT, bold = true)
         pill.setPadding(dp(14), dp(7), dp(14), dp(7))
         pill.setTextColor(Ui.MUTED)
@@ -1429,32 +1436,29 @@ class MainActivity : Activity() {
         row.setOnClickListener {
             Ui.sheet(this, 0f) { body, dlg ->
                 body.addView(Ui.text(this, title, 22f, Ui.TEXT, bold = true))
-                Ui.add(body, Ui.text(this,
-                    "How visible the bubble is in full screen. Even when invisible it stays where you left it, and tapping that spot leaves full screen. Takes effect the next time you open the viewer.",
-                    13f, Ui.MUTED), top = 2)
-                val preview = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
-                preview.tint = Color.WHITE
-                preview.background = Ui.shape(Color.argb(170, 20, 24, 30), Ui.dpf(this, 22f), Color.argb(90, 255, 255, 255), 1)
-                preview.alpha = value / 100f
-                val pv = FrameLayout(this)
-                pv.background = Ui.shape(Ui.SURFACE2, Ui.dpf(this, 16f))
-                pv.addView(preview, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
-                Ui.add(body, pv, top = 16, h = dp(84))
+                Ui.add(body, Ui.text(this, note, 13f, Ui.MUTED), top = 2)
+                var update: ((Int) -> Unit)? = null
+                if (preview != null) {
+                    val (pv, up) = preview()
+                    update = up
+                    up(value)
+                    Ui.add(body, pv, top = 16, h = dp(84))
+                }
                 val shown = Ui.text(this, label(value), 15f, Ui.TEXT, bold = true)
                 shown.gravity = Gravity.CENTER
                 Ui.add(body, shown, top = 12)
                 val bar = SeekBar(this)
-                bar.max = 20
-                bar.progress = value / 5
+                bar.max = stops.size - 1
+                bar.progress = stops.indices.minByOrNull { Math.abs(stops[it] - value) } ?: 0
                 bar.progressTintList = ColorStateList.valueOf(Ui.ACCENT)
                 bar.thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
                 bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(b: SeekBar, p: Int, fromUser: Boolean) {
-                        value = p * 5
+                        value = stops[p]
                         shown.text = label(value)
-                        preview.alpha = value / 100f
+                        update?.invoke(value)
                         pill.text = label(value)
-                        AppSettings.setExitOpacity(this@MainActivity, value)
+                        save(value)
                     }
                     override fun onStartTrackingTouch(b: SeekBar) {}
                     override fun onStopTrackingTouch(b: SeekBar) {}
@@ -1464,6 +1468,53 @@ class MainActivity : Activity() {
             }
         }
         return row
+    }
+
+    /** A panel showing a sample floating button, for the slider sheets. */
+    private fun floatPreviewPanel(btn: View): FrameLayout {
+        val pv = FrameLayout(this)
+        pv.background = Ui.shape(Ui.SURFACE2, Ui.dpf(this, 16f))
+        pv.addView(btn)
+        return pv
+    }
+
+    private fun styleExitPreview(b: View, pct: Int) {
+        val px = dp(Math.round(44f * pct / 100f))
+        b.layoutParams = FrameLayout.LayoutParams(px, px, Gravity.CENTER)
+        b.background = Ui.shape(Color.argb(170, 20, 24, 30), px / 2f, Color.argb(90, 255, 255, 255), 1)
+    }
+
+    private fun exitPreviewButton(): IconView {
+        val b = IconView(this, IconView.EXIT_FULLSCREEN, 44, interactive = false)
+        b.tint = Color.WHITE
+        styleExitPreview(b, AppSettings.floatScale(this))
+        return b
+    }
+
+    /** The rows of the "Floating buttons" section. */
+    private fun floatingRows(): List<View> {
+        val pcts = (0..100 step 5).toList()
+        val rows = ArrayList<View>()
+        rows.add(settingsSlider(
+            "Button size", "Size of the the exit full screen button. Applies the next time you open the viewer.",
+            (70..150 step 10).toList(), AppSettings.floatScale(this), { "$it%" },
+            preview = { val b = exitPreviewButton(); floatPreviewPanel(b) to { v: Int -> styleExitPreview(b, v) } }
+        ) { AppSettings.setFloatScale(this, it) })
+        rows.add(settingsSlider(
+            "Exit button opacity", "How visible the exit full screen button is. Even when invisible it stays where you left it, and tapping that spot leaves full screen. Applies the next time you open the viewer.",
+            pcts, AppSettings.exitOpacity(this), { opLabel(it) },
+            preview = { val b = exitPreviewButton(); floatPreviewPanel(b) to { v: Int -> b.alpha = v / 100f } }
+        ) { AppSettings.setExitOpacity(this, it) })
+        rows.add(settingsSlider(
+            "Exit button fades when idle", "The exit full screen button fades after it hasn't been touched for this long. Tapping it still leaves full screen.",
+            listOf(0, 3, 5, 10, 20), AppSettings.exitFadeSecs(this), { if (it == 0) "Off" else "After $it s" }
+        ) { AppSettings.setExitFadeSecs(this, it) })
+        rows.add(settingsSlider(
+            "Exit button when faded", "How visible the exit full screen button is once it has faded. Used only when it fades when idle.",
+            pcts, AppSettings.exitFadedOpacity(this), { opLabel(it) },
+            preview = { val b = exitPreviewButton(); floatPreviewPanel(b) to { v: Int -> b.alpha = v / 100f } }
+        ) { AppSettings.setExitFadedOpacity(this, it) })
+        return rows
     }
 
     /**
@@ -1651,9 +1702,7 @@ class MainActivity : Activity() {
                     AppSettings.setSuppressKeyboard(this, it)
                 }
             ))
-            section("Full screen", listOf(
-                settingsOpacity()
-            ), "The floating button that leaves full screen. Drag it anywhere.")
+            section("Floating buttons", floatingRows(), "Drag them anywhere in the viewer. Portrait and landscape remember their own spots.")
             section("Updates", listOf(
                 settingsRow("Check for updates", "You have $versionName") { checkUpdatesNow() },
                 settingsToggle("Check automatically", "Looks for a new release on GitHub at most twice a day.", Updater.autoEnabled(this)) {
