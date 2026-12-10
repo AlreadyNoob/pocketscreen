@@ -777,7 +777,7 @@ class MainActivity : Activity() {
             body.addView(Ui.text(this, "Launch on a hidden display", 22f, Ui.TEXT, bold = true))
 
             val search = EditText(this)
-            search.hint = "Search apps"
+            search.hint = "Search by name or package"
             search.isSingleLine = true
             Ui.styleInput(this, search)
             Ui.add(body, search, top = 14)
@@ -835,7 +835,7 @@ class MainActivity : Activity() {
                 val q = search.text.toString().trim().lowercase()
                 val all = Apps.list
                 shown.clear()
-                shown.addAll(if (q.isEmpty()) all else all.filter { it.key.contains(q) })
+                shown.addAll(if (q.isEmpty()) all else all.filter { it.key.contains(q) || it.pkg.lowercase().contains(q) })
                 adapter.notifyDataSetChanged()
                 note.text = if (!Apps.ready) "Loading apps…" else "No apps found"
                 note.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
