@@ -291,22 +291,71 @@ class VdService : IVdService.Stub() {
         o.isNotEmpty() && o.all { it.isDigit() || it == ' ' }
     } catch (_: Throwable) { true }
 
+    /** Names of every running process, read from /proc (the same names pidof matches). Empty if /proc can't be read. */
+    private fun processNames(): Set<String> {
+        val names = HashSet<String>()
+        val dirs = java.io.File("/proc").listFiles() ?: return names
+        for (d in dirs) {
+            if (d.name.isEmpty() || !d.name[0].isDigit()) continue
+            try {
+                val bytes = java.io.FileInputStream(java.io.File(d, "cmdline")).use { it.readBytes() }
+                var end = 0
+                while (end < bytes.size && bytes[end] != 0.toByte()) end++
+                if (end > 0) names.add(String(bytes, 0, end))
+            } catch (_: Throwable) {}
+        }
+        return names
+    }
+
+    /**
+     * The tasks on a display, one per line as "id|package|process". The package is the one the task really opens
+     * (its root activity), not the task's affinity, which an app may set to anything. The process name comes from
+     * the system's own record of the app, because an app may name its process differently from its package.
+     */
     override fun tasksOn(displayId: Int): String = try {
         val p = ProcessBuilder("sh", "-c", "dumpsys activity activities").redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         p.waitFor()
         val dispRe = Regex("^Display #(\\d+)")
-        val taskRe = Regex("^\\s*\\* Task\\{\\w+ #(\\d+) type=standard A=\\d+:([\\w.]+)")
+        val stdRe = Regex("^\\s*\\* Task\\{\\w+ #(\\d+) type=standard A=\\d+:([\\w.]+)")
+        val anyTaskRe = Regex("^\\s*\\* Task\\{")
+        val realRe = Regex("^\\s*realActivity=([\\w.]+)/")
+        val cmpRe = Regex("^\\s*intent=\\{.*?cmp=([\\w.]+)/")
+        val procRe = Regex("packageName=([\\w.]+) processName=([\\w.:\\-]+)")
+        class T(val id: Int, val affinity: String) {
+            var real: String? = null
+            var cmp: String? = null
+            val procs = HashMap<String, String>()
+            val pkg: String get() = real ?: cmp ?: affinity
+        }
         var cur = -1
-        val res = LinkedHashMap<Int, String>()
+        var t: T? = null
+        val res = LinkedHashMap<Int, T>()
         for (line in out.lineSequence()) {
             val m = dispRe.find(line)
-            if (m != null) cur = m.groupValues[1].toInt()
-            else if (line.isNotEmpty() && !line[0].isWhitespace()) cur = -1 // a new top-level section (recents etc.)
-            if (cur == displayId) taskRe.find(line)?.let { res.putIfAbsent(it.groupValues[1].toInt(), it.groupValues[2]) }
+            if (m != null) { cur = m.groupValues[1].toInt(); t = null }
+            else if (line.isNotEmpty() && !line[0].isWhitespace()) { cur = -1; t = null } // a new top-level section (recents etc.)
+            if (cur != displayId) continue
+            val s = stdRe.find(line)
+            if (s != null) {
+                val id = s.groupValues[1].toInt()
+                t = res.getOrPut(id) { T(id, s.groupValues[2]) }
+                continue
+            }
+            if (anyTaskRe.containsMatchIn(line)) { t = null; continue }
+            val tk = t ?: continue
+            if (tk.real == null) realRe.find(line)?.let { tk.real = it.groupValues[1] }
+            if (tk.cmp == null) cmpRe.find(line)?.let { tk.cmp = it.groupValues[1] }
+            procRe.find(line)?.let { tk.procs.putIfAbsent(it.groupValues[1], it.groupValues[2]) }
         }
         // Android keeps a task listed for a while after its app is killed; hide those.
-        res.entries.filter { isRunning(it.value) }.joinToString("\n") { "${it.key}|${it.value}" }
+        val procs = processNames()
+        fun up(n: String) = n in procs || procs.any { it.startsWith("$n:") }
+        res.values.filter { tk ->
+            val proc = tk.procs[tk.pkg]
+            if (procs.size < 20) isRunning(tk.pkg) || isRunning(tk.affinity) // /proc isn't readable here: use pidof
+            else up(tk.pkg) || (proc != null && up(proc)) || up(tk.affinity) || isRunning(tk.pkg)
+        }.joinToString("\n") { "${it.id}|${it.pkg}|${it.procs[it.pkg] ?: ""}" }
     } catch (t: Throwable) {
         "ERR: $t"
     }

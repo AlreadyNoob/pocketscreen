@@ -434,8 +434,7 @@ class HostService : Service() {
                 else -> null
             } ?: continue
             // The scan can be a moment old: don't act on an app that has quit since.
-            val pid = Vd.exec("pidof $pkg").trim()
-            if (!pid.startsWith("ERR") && pid.firstOrNull()?.isDigit() != true) {
+            if (!Vd.alive(pkg)) {
                 Debug.write("Auto-stop skipped: $pkg is no longer running ($reason)")
                 continue
             }

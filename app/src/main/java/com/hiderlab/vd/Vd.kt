@@ -107,7 +107,7 @@ object Vd {
 
     /** Apps PocketScreen started that are still running, whether or not a scan of the displays shows them. */
     fun liveSessionPkgs(ctx: Context): List<String> =
-        sessionPrefs(ctx).all.filter { it.value is Long }.keys.filter { exec("pidof $it").trim().firstOrNull()?.isDigit() == true }
+        if (service == null) emptyList() else sessionPrefs(ctx).all.filter { it.value is Long }.keys.filter { alive(it) }
 
     fun display(id: Int): Disp? = displays.firstOrNull { it.id == id }
 
@@ -136,8 +136,31 @@ object Vd {
         if (raw.startsWith("ERR")) { log(raw); return emptyList() }
         return raw.lines().mapNotNull {
             val p = it.split("|")
-            if (p.size == 2) p[0].toIntOrNull()?.let { id -> id to p[1] } else null
+            if (p.size >= 2) p[0].toIntOrNull()?.let { id ->
+                if (p.size >= 3 && p[2].isNotBlank()) procNames[p[1]] = p[2]
+                id to p[1]
+            } else null
         }
+    }
+
+    /** The process name each app was last seen running under, when it differs from its package name. */
+    private val procNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Whether any process of [pkg] is running: the main one, a ":something" one, or one the app gave a
+     * different name. Counts as running when that can't be told.
+     */
+    fun alive(pkg: String): Boolean {
+        fun up(name: String): Boolean? {
+            val o = exec("pidof $name").trim()
+            return if (o.startsWith("ERR")) null else o.firstOrNull()?.isDigit() == true
+        }
+        val main = up(pkg)
+        if (main != false) return true
+        val proc = procNames[pkg]
+        if (proc != null && proc != pkg && up(proc) == true) return true
+        val ps = exec("ps -A -o NAME | grep -E '^${pkg.replace(".", "\\.")}(:|\$)'").trim()
+        return ps.isNotEmpty() && !ps.startsWith("ERR")
     }
 
     // ---- per-app mute ----
@@ -620,8 +643,7 @@ object Vd {
         val now = System.currentTimeMillis()
         // An app that is running again (for example opened from the app drawer) is no longer "closed".
         for (c in crashes(ctx)) {
-            val p = exec("pidof ${c.pkg}").trim()
-            if (p.firstOrNull()?.isDigit() == true) clearCrash(ctx, c.pkg)
+            if (alive(c.pkg)) clearCrash(ctx, c.pkg)
         }
         // Only listed when an app we started is missing from the hidden displays.
         val onMain by lazy { tasks(0).map { it.second }.toSet() }
@@ -634,9 +656,7 @@ object Vd {
                 clearCrash(ctx, pkg)
                 continue
             }
-            val pid = exec("pidof $pkg").trim()
-            if (pid.startsWith("ERR") ) continue
-            if (pid.isNotEmpty() && pid.firstOrNull()?.isDigit() == true) continue // still alive, just not on a display
+            if (alive(pkg)) continue // still alive, just not on a display
             val reason = lastExitReason(pkg)
             clearSession(ctx, pkg)
             restoreAudio(ctx, pkg)
@@ -675,6 +695,12 @@ object Vd {
             appendLine("freeform setting: " + sh("settings get global enable_freeform_support"))
             appendLine("non-resizable multi-window: " + sh("settings get global enable_non_resizable_multi_window"))
             appendLine("task display: " + displayOfTask(pkg))
+            appendLine("parsed tasks on #$display: " + tasks(display))
+            appendLine("system task lines:\n" + exec("dumpsys activity activities | grep -E 'Display #|\\* Task\\{|realActivity=|affinity=|processName=' | head -60").trim())
+            appendLine("processes named like it: " + sh("ps -A -o PID,NAME | grep -F $pkg"))
+            val uid = Regex("uid:(\\d+)").find(exec("cmd package list packages -U $pkg"))?.groupValues?.get(1)
+            appendLine("package uid: $uid")
+            if (uid != null) appendLine("processes of that uid: " + sh("ps -A -o PID,UID,NAME | grep -E ' $uid '"))
         }
     }
 

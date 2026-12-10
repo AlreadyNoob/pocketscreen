@@ -34,7 +34,7 @@ object Apps {
     private var iconPx = 0
 
     private val icons = LruCache<String, Bitmap>(400)
-    private val pool = Executors.newFixedThreadPool(2) { r ->
+    private val pool = Executors.newSingleThreadExecutor { r ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             r.run()
@@ -117,12 +117,18 @@ object Apps {
         for (a in list) if (icons.get(a.pkg) == null) icon(app, a.pkg, null)
     }
 
+    private val renderLock = Any()
+
     private fun render(app: Context, pkg: String): Bitmap? = try {
         val px = if (iconPx > 0) iconPx else Ui.dp(app, 44)
-        val d = app.packageManager.getApplicationIcon(pkg)
-        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-        d.setBounds(0, 0, px, px)
-        d.draw(Canvas(bmp))
-        bmp
+        // One icon at a time, each drawn from its own private copy, so no drawing state is shared between icons.
+        synchronized(renderLock) {
+            val d = app.packageManager.getApplicationIcon(pkg)
+            val own = d.constantState?.newDrawable()?.mutate() ?: d
+            val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+            own.setBounds(0, 0, px, px)
+            own.draw(Canvas(bmp))
+            bmp
+        }
     } catch (_: Throwable) { null }
 }
