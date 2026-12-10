@@ -485,6 +485,8 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
         const val MUTED = 8
         const val FULLSCREEN = 9
         const val EXIT_FULLSCREEN = 10
+        const val TOUCH = 13
+        const val TOUCH_OFF = 14
     }
 
     var tint: Int = Ui.TEXT
@@ -574,6 +576,22 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
                 path.lineTo(cx + sx * s, cy + sy * v)
                 c.drawPath(path, p)
             }
+        } else if (kind == TOUCH || kind == TOUCH_OFF) {
+            // Pointer arrow, crossed out when touch input is off.
+            val u = minOf(width, height) / 48f * 1.1f
+            fun gx(x: Float) = cx + (x - 12f) * u
+            fun gy(y: Float) = cy + (y - 12f) * u
+            val ar = Path()
+            ar.moveTo(gx(7f), gy(3.5f))
+            ar.lineTo(gx(7f), gy(18.5f))
+            ar.lineTo(gx(10.7f), gy(15.2f))
+            ar.lineTo(gx(13.2f), gy(20.6f))
+            ar.lineTo(gx(15.6f), gy(19.5f))
+            ar.lineTo(gx(13.2f), gy(14.2f))
+            ar.lineTo(gx(18f), gy(14f))
+            ar.close()
+            c.drawPath(ar, p)
+            if (kind == TOUCH_OFF) c.drawLine(gx(4f), gy(4f), gx(20f), gy(20f), p)
         } else if (kind == MORE) {
             val gap = minOf(width, height) * 0.16f
             val r = Ui.dpf(context, 2.4f)
@@ -608,9 +626,11 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
             c.drawPath(gear, p)
             c.drawCircle(cx, cy, 3.2f * u, p)
         } else if (kind == VOLUME || kind == MUTED) {
-            // Speaker + waves (or X). Same footprint for both so the icon never jumps when toggled.
+            // Speaker + waves (or X). The speaker is heavy on the left and the waves are light, so each is nudged
+            // right a little to look centred; the nudges are close enough that the icon doesn't visibly jump.
             val u = minOf(width, height) / 48f * 1.1f
-            fun gx(x: Float) = cx + (x - 12f) * u
+            val nudge = if (kind == VOLUME) 1.1f else 0.4f
+            fun gx(x: Float) = cx + (x - 12f + nudge) * u
             fun gy(y: Float) = cy + (y - 12f) * u
             val body = Path()
             body.moveTo(gx(11f), gy(5f))
@@ -630,7 +650,7 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
                 c.drawLine(gx(14.8f), gy(15.2f), gx(21f), gy(8.8f), p)
             }
         } else {
-            val s = minOf(width, height) * 0.2f
+            val s = minOf(width, height) * 0.14f
             val w = s * 1.7f
             val h = s * 1.15f
             c.drawRoundRect(RectF(cx - w, cy - h, cx + w, cy + h), s * 0.35f, s * 0.35f, p)

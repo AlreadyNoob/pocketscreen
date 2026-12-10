@@ -1583,6 +1583,7 @@ class MainActivity : Activity() {
 
             section("Viewer", listOf(
                 settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
+                settingsToggle("Touch input", "Off makes the viewer view-only: touches on the display are ignored. The keyboard still works.", AppSettings.touchInput(this, pkg)) { AppSettings.setTouchInput(this, pkg, it) },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",
                     AppSettings.appSuppressKeyboard(this, pkg), AppSettings.suppressKeyboard(this)) { AppSettings.setAppSuppressKeyboard(this, pkg, it) },
                 settingsTri("Back gesture controls the app", "Back inside the viewer goes back inside the app.",

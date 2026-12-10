@@ -101,4 +101,8 @@ object AppSettings {
     /** How visible the "exit full screen" bubble is, 0 (invisible) to 100. */
     fun exitOpacity(c: Context): Int = p(c).getInt("exit_opacity", 75).coerceIn(0, 100)
     fun setExitOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_opacity", v.coerceIn(0, 100)).apply() }
+
+    /** Per app: whether touches on the display reach the app. Off makes the viewer view-only. On by default. */
+    fun touchInput(c: Context, pkg: String): Boolean = p(c).getBoolean("touch_$pkg", true)
+    fun setTouchInput(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("touch_$pkg", on).apply() }
 }

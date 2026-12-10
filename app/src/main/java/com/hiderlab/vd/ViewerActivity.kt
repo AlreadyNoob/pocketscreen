@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.view.ViewGroup
+import android.graphics.Canvas
+import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -56,8 +59,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var lastSub = ""
     private lateinit var box: FrameLayout
     private lateinit var titleView: TextView
-    private lateinit var subView: TextView
+    private lateinit var subRow: FitRow
     private lateinit var kbIcon: IconView
+    private lateinit var fsIcon: IconView
+    private lateinit var touchIcon: IconView
+    private lateinit var moreIcon: IconView
+    private var touchEnabled = true
+    private var lastTouchHint = 0L
     private lateinit var barView: View
     private lateinit var rootView: View
     private lateinit var ruleView: View
@@ -102,8 +110,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                     val key = if (err) "e:" + Vd.inputError else "$status\n$detail"
                     if (key != lastSub) {
                         lastSub = key
-                        subView.setTextColor(if (err) Ui.BAD else Ui.MUTED)
-                        subView.text = if (err) "Input error: ${Vd.inputError}" else subtitle(status, detail)
+                        showSub(status, err)
                     }
                 }
             }.start()
@@ -111,19 +118,24 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
     }
 
-    /**
-     * The line under the title: "Running 3m" in the accent colour, then the display details in the muted colour.
-     * Colour and a gap tell them apart, so there is no dot or bar between them. Like Material's app bar, it is one
-     * short, quiet line.
-     */
-    private fun subtitle(status: String, detail: String): CharSequence {
-        val sb = SpannableStringBuilder()
-        if (status.isNotEmpty()) {
-            sb.append(status)
-            sb.setSpan(ForegroundColorSpan(Ui.ACCENT), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            sb.append("\u2003")
+    /** The pills under the title: how long it has run (accent), then the display's shape and size. */
+    private fun showSub(status: String, err: Boolean) {
+        subRow.removeAllViews()
+        fun add(label: String, fg: Int, bg: Int) {
+            val t = Ui.pill(this, label, fg, bg, 11f)
+            t.isSingleLine = true
+            t.ellipsize = TextUtils.TruncateAt.END
+            t.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3))
+            subRow.addView(t)
         }
-        return sb.append(detail)
+        if (err) {
+            add("Input error: ${Vd.inputError}", Ui.BAD, Ui.SURFACE2)
+            return
+        }
+        if (status.isNotEmpty()) add(status, Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+        add(if (landscape) "Landscape" else "Portrait", Ui.MUTED, Ui.SURFACE2)
+        add("${dw}×${dh}", Ui.MUTED, Ui.SURFACE2)
+        if (rot != 0) add("Rotated ${rot * 90}°", Ui.MUTED, Ui.SURFACE2)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -184,7 +196,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             }
         })
 
-        // ---- top bar: back, title, then four same-size boxed buttons: mute, full screen, keyboard ----
+        // ---- top bar: back, title with small pills under it, then same-size boxed buttons ----
+        // When the window is too narrow for every button, the least used ones move into a "more" menu (see fitBar).
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
@@ -201,33 +214,39 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             b.setOnClickListener { onClick() }
             return b
         }
+        fun addBtn(b: IconView) = bar.addView(b, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
 
         val back = boxed(IconView.BACK, "Back to main menu") { leave() }
         bar.addView(back, LinearLayout.LayoutParams(boxBtn, boxBtn))
 
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
-        titles.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0)
+        titles.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 4), 0)
         titleView = Ui.text(this, "Display #$displayId", 16f, Ui.TEXT, bold = true)
         titleView.isSingleLine = true
         titleView.ellipsize = TextUtils.TruncateAt.END
-        subView = Ui.text(this, "", 11.5f, Ui.MUTED)
-        subView.fontFeatureSettings = "tnum"
-        subView.isSingleLine = true
-        subView.ellipsize = TextUtils.TruncateAt.END
+        subRow = FitRow(this)
         titles.addView(titleView)
-        titles.addView(subView)
+        titles.addView(subRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@ViewerActivity, 3) })
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
 
-        muteIcon = boxed(IconView.VOLUME, "Mute or unmute this app") { toggleMute() }
-        bar.addView(muteIcon, LinearLayout.LayoutParams(boxBtn, boxBtn))
+        touchIcon = boxed(IconView.TOUCH, "Turn touch input on or off") { toggleTouch() }
+        addBtn(touchIcon)
 
-        val fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
-        bar.addView(fsIcon, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
+        muteIcon = boxed(IconView.VOLUME, "Mute or unmute this app") { toggleMute() }
+        addBtn(muteIcon)
+
+        fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
+        addBtn(fsIcon)
 
         kbIcon = boxed(IconView.KEYBOARD, "Toggle keyboard") { toggleKeyboard() }
-        bar.addView(kbIcon, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
+        addBtn(kbIcon)
+
+        moreIcon = boxed(IconView.MORE, "More") { showBarMenu() }
+        moreIcon.visibility = View.GONE
+        addBtn(moreIcon)
         root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 56)))
+        bar.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (r - l != oldR - oldL) fitBar() }
         // hairline between the bar and the display
         val rule = View(this)
         rule.setBackgroundColor(Ui.hair())
@@ -265,6 +284,17 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     // ---- touch ----
 
     private fun onDisplayTouch(v: View, e: MotionEvent): Boolean {
+        // View-only: touches are swallowed, with a short reminder now and then so it doesn't look broken.
+        if (!touchEnabled) {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                val now = System.currentTimeMillis()
+                if (now - lastTouchHint > 4000L) {
+                    lastTouchHint = now
+                    Toast.makeText(this, "Touch input is off", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return true
+        }
         val masked = e.actionMasked
         val action = when (masked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL,
@@ -520,6 +550,66 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
     }
 
+    private fun showTouch(on: Boolean) {
+        touchEnabled = on
+        if (::touchIcon.isInitialized) {
+            touchIcon.setKind(if (on) IconView.TOUCH else IconView.TOUCH_OFF)
+            touchIcon.tint = if (on) Ui.TEXT else Ui.ACCENT
+        }
+    }
+
+    /** Turns touch input on or off for this app. It is the same switch as App Settings > Touch input. */
+    private fun toggleTouch() {
+        val pk = pkgOnDisplay
+        if (pk == null) {
+            Toast.makeText(this, "App not detected on this display yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val want = !touchEnabled
+        AppSettings.setTouchInput(this, pk, want)
+        showTouch(want)
+        Toast.makeText(this, if (want) "Touch input on" else "Touch input off: the display is view-only", Toast.LENGTH_SHORT).show()
+    }
+
+    /** The top bar buttons, most important first. When there isn't room for all of them, the last ones go in the menu. */
+    private fun barButtons(): List<IconView> {
+        val l = ArrayList<IconView>()
+        l.add(kbIcon)
+        l.add(fsIcon)
+        l.add(muteIcon)
+        l.add(touchIcon)
+        return l
+    }
+
+    /** Shows every button if they fit beside a readable title; otherwise the least important move into a "more" menu. */
+    private fun fitBar() {
+        if (!::barView.isInitialized || !::moreIcon.isInitialized) return
+        val w = barView.width
+        if (w <= 0) return
+        val slot = Ui.dp(this, 44) + Ui.dp(this, 6)
+        val room = w - barView.paddingLeft - barView.paddingRight - Ui.dp(this, 44) - Ui.dp(this, 110)
+        val capacity = room / slot
+        val all = barButtons()
+        // When something has to be hidden, one slot goes to the "more" button itself.
+        val direct = if (capacity >= all.size) all.size else (capacity - 1).coerceAtLeast(0)
+        for ((i, b) in all.withIndex()) b.visibility = if (i < direct) View.VISIBLE else View.GONE
+        moreIcon.visibility = if (direct < all.size) View.VISIBLE else View.GONE
+    }
+
+    private fun showBarMenu() {
+        val items = ArrayList<Ui.MenuItem>()
+        for (b in barButtons()) {
+            if (b.visibility != View.GONE) continue
+            when {
+                b === touchIcon -> items.add(Ui.MenuItem(if (touchEnabled) "Turn touch input off" else "Turn touch input on") { toggleTouch() })
+                b === muteIcon -> items.add(Ui.MenuItem(if (muted) "Unmute" else "Mute") { toggleMute() })
+                b === fsIcon -> items.add(Ui.MenuItem("Full screen") { fsDecided = true; setFullscreen(true) })
+                b === kbIcon -> items.add(Ui.MenuItem("Keyboard") { toggleKeyboard() })
+            }
+        }
+        if (items.isNotEmpty()) Ui.menu(this, moreIcon, items)
+    }
+
     private fun toggleMute() {
         val pk = pkgOnDisplay
         if (pk == null) {
@@ -535,6 +625,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun applyPerApp(pkg: String) {
         pkgOnDisplay = pkg
         showMuted(Vd.isMuted(this, pkg))
+        showTouch(AppSettings.touchInput(this, pkg))
         if (!fsDecided) {
             fsDecided = true
             if (AppSettings.fullscreen(this, pkg)) setFullscreen(true)
@@ -708,4 +799,46 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         try { Vd.service?.clearSurface(displayId) } catch (_: Throwable) {}
     }
+}
+
+/** A row of small pills that shows as many whole pills as fit and hides the rest, so none is cut in half. */
+private class FitRow(ctx: Context) : ViewGroup(ctx) {
+    private val gap = Ui.dp(ctx, 5)
+    private var shown = 0
+
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        val avail = MeasureSpec.getSize(wSpec)
+        val atMost = MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST)
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        var used = 0
+        var h = 0
+        shown = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            c.measure(atMost, free)
+            val need = c.measuredWidth + if (i > 0) gap else 0
+            // The first pill is always shown (shortened with "..." if it must be); the rest only when they fit whole.
+            if (i > 0 && used + need > avail) break
+            used += need
+            h = maxOf(h, c.measuredHeight)
+            shown = i + 1
+        }
+        setMeasuredDimension(if (MeasureSpec.getMode(wSpec) == MeasureSpec.EXACTLY) avail else used, h)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        var x = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (i < shown) {
+                c.layout(x, 0, x + c.measuredWidth, c.measuredHeight)
+                x += c.measuredWidth + gap
+            } else {
+                c.layout(0, 0, 0, 0)
+            }
+        }
+    }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
+        if (indexOfChild(child) < shown) super.drawChild(canvas, child, drawingTime) else false
 }
