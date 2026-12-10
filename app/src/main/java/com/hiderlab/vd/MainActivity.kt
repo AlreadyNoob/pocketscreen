@@ -307,14 +307,11 @@ class MainActivity : Activity() {
             "Permission" to (if (perm) Ui.OK else if (ping) Ui.WARN else Ui.BAD),
             "Service" to (if (connected) Ui.OK else if (perm) Ui.WARN else Ui.BAD)
         )
-        // Three equal pills that fill the row, with their content centred.
-        for ((i, c) in chips.withIndex()) {
-            val chip = Ui.chip(this, c.second, c.first)
-            chip.gravity = Gravity.CENTER
-            chip.setPadding(dp(10), dp(7), dp(10), dp(7))
-            val lp = LinearLayout.LayoutParams(0, -2, 1f)
-            if (i < chips.size - 1) lp.rightMargin = dp(8)
-            chipsRow.addView(chip, lp)
+        // Chips are as wide as their text, 8 dp apart, from the start edge.
+        for ((label, color) in chips) {
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            lp.rightMargin = dp(8)
+            chipsRow.addView(Ui.chip(this, color, label), lp)
         }
 
         helperView.text = when {
