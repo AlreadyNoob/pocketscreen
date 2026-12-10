@@ -342,19 +342,44 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         getSystemService(InputMethodManager::class.java).restartInput(sv)
     }
 
+    /** Whether the keyboard is on screen right now, asked of the window itself: the remembered value can be stale. */
+    private fun keyboardShowing(): Boolean {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val ins = rootView.rootWindowInsets
+            if (ins != null) return ins.isVisible(WindowInsets.Type.ime())
+        }
+        return kbVisible
+    }
+
     private fun toggleKeyboard() {
         kbToggledByUser = true
         val imm = getSystemService(InputMethodManager::class.java)
-        if (kbVisible) {
+        val showing = keyboardShowing()
+        Debug.write("viewer: keyboard button, keyboard ${if (showing) "shown" else "hidden"} (remembered: $kbVisible), focus=${sv.hasFocus()}, editor=${sv.editorAllowed}")
+        if (showing) {
             imm.hideSoftInputFromWindow(sv.windowToken, 0)
             setEditor(false)
             if (Build.VERSION.SDK_INT < 30) setKb(false)
         } else {
-            setEditor(true)
-            sv.requestFocus()
-            imm.showSoftInput(sv, 0)
+            showKeyboard(imm, 0)
             if (Build.VERSION.SDK_INT < 30) setKb(true)
         }
+    }
+
+    /**
+     * The keyboard only attaches to a view that was already a text editor when it took focus. The display is
+     * usually focused before the button is tapped (any touch on it focuses it), so the focus is given up and
+     * taken back first. If Android still refuses, it is asked again a moment later.
+     */
+    private fun showKeyboard(imm: InputMethodManager, attempt: Int) {
+        setEditor(true)
+        if (sv.hasFocus()) sv.clearFocus()
+        sv.requestFocus()
+        imm.restartInput(sv)
+        val ok = imm.showSoftInput(sv, 0)
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.ime())
+        Debug.write("viewer: showSoftInput -> $ok (try ${attempt + 1})")
+        if (!ok && attempt < 2) ui.postDelayed({ if (!keyboardShowing()) showKeyboard(imm, attempt + 1) }, 150)
     }
 
     private fun setKb(on: Boolean) {
