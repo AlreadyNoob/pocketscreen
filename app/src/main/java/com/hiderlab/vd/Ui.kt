@@ -485,8 +485,6 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
         const val MUTED = 8
         const val FULLSCREEN = 9
         const val EXIT_FULLSCREEN = 10
-        const val TOUCH = 13
-        const val TOUCH_OFF = 14
     }
 
     var tint: Int = Ui.TEXT
@@ -554,44 +552,23 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
             path.lineTo(cx + s * 0.5f, cy)
             path.lineTo(cx - s * 0.5f, cy + s)
             c.drawPath(path, p)
-        } else if (kind == FULLSCREEN) {
-            // Four corner brackets.
-            val s = minOf(width, height) * 0.2f
-            val k = s * 0.55f
-            for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) {
-                val path = Path()
-                path.moveTo(cx + sx * s, cy + sy * (s - k))
-                path.lineTo(cx + sx * s, cy + sy * s)
-                path.lineTo(cx + sx * (s - k), cy + sy * s)
-                c.drawPath(path, p)
-            }
-        } else if (kind == EXIT_FULLSCREEN) {
-            // The same four brackets turned inward: each corner points at the centre.
-            val s = minOf(width, height) * 0.2f
-            val v = s * 0.45f
-            for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) {
-                val path = Path()
-                path.moveTo(cx + sx * v, cy + sy * s)
-                path.lineTo(cx + sx * v, cy + sy * v)
-                path.lineTo(cx + sx * s, cy + sy * v)
-                c.drawPath(path, p)
-            }
-        } else if (kind == TOUCH || kind == TOUCH_OFF) {
-            // Pointer arrow, crossed out when touch input is off.
+        } else if (kind == FULLSCREEN || kind == EXIT_FULLSCREEN) {
+            // Two diagonal arrows: pointing out to the corners (enter full screen) or in to the middle (leave it).
             val u = minOf(width, height) / 48f * 1.1f
             fun gx(x: Float) = cx + (x - 12f) * u
             fun gy(y: Float) = cy + (y - 12f) * u
-            val ar = Path()
-            ar.moveTo(gx(7f), gy(3.5f))
-            ar.lineTo(gx(7f), gy(18.5f))
-            ar.lineTo(gx(10.7f), gy(15.2f))
-            ar.lineTo(gx(13.2f), gy(20.6f))
-            ar.lineTo(gx(15.6f), gy(19.5f))
-            ar.lineTo(gx(13.2f), gy(14.2f))
-            ar.lineTo(gx(18f), gy(14f))
-            ar.close()
-            c.drawPath(ar, p)
-            if (kind == TOUCH_OFF) c.drawLine(gx(4f), gy(4f), gx(20f), gy(20f), p)
+            val path = Path()
+            if (kind == FULLSCREEN) {
+                path.moveTo(gx(4f), gy(20f)); path.lineTo(gx(20f), gy(4f))
+                path.moveTo(gx(20f), gy(11f)); path.lineTo(gx(20f), gy(4f)); path.lineTo(gx(13f), gy(4f))
+                path.moveTo(gx(4f), gy(13f)); path.lineTo(gx(4f), gy(20f)); path.lineTo(gx(11f), gy(20f))
+            } else {
+                path.moveTo(gx(13.5f), gy(10.5f)); path.lineTo(gx(20f), gy(4f))
+                path.moveTo(gx(13.5f), gy(5f)); path.lineTo(gx(13.5f), gy(10.5f)); path.lineTo(gx(19f), gy(10.5f))
+                path.moveTo(gx(10.5f), gy(13.5f)); path.lineTo(gx(4f), gy(20f))
+                path.moveTo(gx(10.5f), gy(19f)); path.lineTo(gx(10.5f), gy(13.5f)); path.lineTo(gx(5f), gy(13.5f))
+            }
+            c.drawPath(path, p)
         } else if (kind == MORE) {
             val gap = minOf(width, height) * 0.16f
             val r = Ui.dpf(context, 2.4f)

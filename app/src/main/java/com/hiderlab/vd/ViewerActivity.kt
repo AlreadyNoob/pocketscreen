@@ -55,14 +55,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var edgeFromLeft = false
     private var pkgOnDisplay: String? = null
     private var muted = false
-    private lateinit var muteIcon: IconView
     private var lastSub = ""
     private lateinit var box: FrameLayout
     private lateinit var titleView: TextView
     private lateinit var subRow: FitRow
     private lateinit var kbIcon: IconView
     private lateinit var fsIcon: IconView
-    private lateinit var touchIcon: IconView
     private lateinit var moreIcon: IconView
     private var touchEnabled = true
     private var lastTouchHint = 0L
@@ -197,7 +195,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         })
 
         // ---- top bar: back, title with small pills under it, then same-size boxed buttons ----
-        // When the window is too narrow for every button, the least used ones move into a "more" menu (see fitBar).
+        // Only the keyboard and full screen buttons sit in the bar; mute, touch input (and lock) live in the "more" menu.
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
@@ -230,12 +228,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         titles.addView(subRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@ViewerActivity, 3) })
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
 
-        touchIcon = boxed(IconView.TOUCH, "Turn touch input on or off") { toggleTouch() }
-        addBtn(touchIcon)
-
-        muteIcon = boxed(IconView.VOLUME, "Mute or unmute this app") { toggleMute() }
-        addBtn(muteIcon)
-
         fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
         addBtn(fsIcon)
 
@@ -243,10 +235,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         addBtn(kbIcon)
 
         moreIcon = boxed(IconView.MORE, "More") { showBarMenu() }
-        moreIcon.visibility = View.GONE
         addBtn(moreIcon)
         root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 56)))
-        bar.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (r - l != oldR - oldL) fitBar() }
         // hairline between the bar and the display
         val rule = View(this)
         rule.setBackgroundColor(Ui.hair())
@@ -544,18 +534,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun showMuted(m: Boolean) {
         muted = m
-        if (::muteIcon.isInitialized) {
-            muteIcon.setKind(if (m) IconView.MUTED else IconView.VOLUME)
-            muteIcon.tint = if (m) Ui.BAD else Ui.TEXT
-        }
     }
 
     private fun showTouch(on: Boolean) {
         touchEnabled = on
-        if (::touchIcon.isInitialized) {
-            touchIcon.setKind(if (on) IconView.TOUCH else IconView.TOUCH_OFF)
-            touchIcon.tint = if (on) Ui.TEXT else Ui.ACCENT
-        }
     }
 
     /** Turns touch input on or off for this app. It is the same switch as App Settings > Touch input. */
@@ -571,43 +553,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         Toast.makeText(this, if (want) "Touch input on" else "Touch input off: the display is view-only", Toast.LENGTH_SHORT).show()
     }
 
-    /** The top bar buttons, most important first. When there isn't room for all of them, the last ones go in the menu. */
-    private fun barButtons(): List<IconView> {
-        val l = ArrayList<IconView>()
-        l.add(kbIcon)
-        l.add(fsIcon)
-        l.add(muteIcon)
-        l.add(touchIcon)
-        return l
-    }
-
-    /** Shows every button if they fit beside a readable title; otherwise the least important move into a "more" menu. */
-    private fun fitBar() {
-        if (!::barView.isInitialized || !::moreIcon.isInitialized) return
-        val w = barView.width
-        if (w <= 0) return
-        val slot = Ui.dp(this, 44) + Ui.dp(this, 6)
-        val room = w - barView.paddingLeft - barView.paddingRight - Ui.dp(this, 44) - Ui.dp(this, 110)
-        val capacity = room / slot
-        val all = barButtons()
-        // When something has to be hidden, one slot goes to the "more" button itself.
-        val direct = if (capacity >= all.size) all.size else (capacity - 1).coerceAtLeast(0)
-        for ((i, b) in all.withIndex()) b.visibility = if (i < direct) View.VISIBLE else View.GONE
-        moreIcon.visibility = if (direct < all.size) View.VISIBLE else View.GONE
-    }
-
+    /** The "more" menu: mute, touch input and lock as plain text rows whose wording follows the current state. */
     private fun showBarMenu() {
         val items = ArrayList<Ui.MenuItem>()
-        for (b in barButtons()) {
-            if (b.visibility != View.GONE) continue
-            when {
-                b === touchIcon -> items.add(Ui.MenuItem(if (touchEnabled) "Turn touch input off" else "Turn touch input on") { toggleTouch() })
-                b === muteIcon -> items.add(Ui.MenuItem(if (muted) "Unmute" else "Mute") { toggleMute() })
-                b === fsIcon -> items.add(Ui.MenuItem("Full screen") { fsDecided = true; setFullscreen(true) })
-                b === kbIcon -> items.add(Ui.MenuItem("Keyboard") { toggleKeyboard() })
-            }
-        }
-        if (items.isNotEmpty()) Ui.menu(this, moreIcon, items)
+        items.add(Ui.MenuItem(if (muted) "Unmute audio" else "Mute audio") { toggleMute() })
+        items.add(Ui.MenuItem(if (touchEnabled) "Turn off touch input" else "Turn on touch input") { toggleTouch() })
+        Ui.menu(this, moreIcon, items)
     }
 
     private fun toggleMute() {
