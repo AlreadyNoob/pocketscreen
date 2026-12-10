@@ -166,6 +166,20 @@ object Ui {
     /** Hairline used on cards and groups so surfaces read as crisp layers on dark backgrounds. */
     fun hair(): Int = (OUTLINE and 0x00FFFFFF) or 0xB0000000.toInt()
 
+    private var lastToast: android.widget.Toast? = null
+
+    /** Shows a toast that replaces the one still on screen instead of queueing behind it. */
+    fun toast(ctx: Context, text: CharSequence, long: Boolean = false) {
+        val app = ctx.applicationContext
+        val show = Runnable {
+            lastToast?.cancel()
+            lastToast = android.widget.Toast.makeText(app, text, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT)
+            lastToast?.show()
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) show.run()
+        else android.os.Handler(android.os.Looper.getMainLooper()).post(show)
+    }
+
     fun surface(ctx: Context, radius: Int = 20, clickable: Boolean = false): Drawable {
         val r = dpf(ctx, radius.toFloat())
         val base = shape(SURFACE, r, hair(), dp(ctx, 1))

@@ -30,7 +30,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 
@@ -144,7 +143,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         fsDecided = savedInstanceState != null
         val d = Vd.display(displayId)
         if (Vd.service == null || d == null) {
-            Toast.makeText(this, "That hidden display is gone.", Toast.LENGTH_LONG).show()
+            Ui.toast(this, "That hidden display is gone.", long = true)
             finish()
             return
         }
@@ -280,7 +279,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 val now = System.currentTimeMillis()
                 if (now - lastTouchHint > 4000L) {
                     lastTouchHint = now
-                    Toast.makeText(this, "Touch input is off", Toast.LENGTH_SHORT).show()
+                    Ui.toast(this, "Touch input is off")
                 }
             }
             return true
@@ -544,13 +543,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun toggleTouch() {
         val pk = pkgOnDisplay
         if (pk == null) {
-            Toast.makeText(this, "App not detected on this display yet", Toast.LENGTH_SHORT).show()
+            Ui.toast(this, "App not detected on this display yet")
             return
         }
         val want = !touchEnabled
         AppSettings.setTouchInput(this, pk, want)
         showTouch(want)
-        Toast.makeText(this, if (want) "Touch input on" else "Touch input off: the display is view-only", Toast.LENGTH_SHORT).show()
+        Ui.toast(this, if (want) "Touch input on" else "Touch input off: the display is view-only")
     }
 
     /** The "more" menu: mute, touch input and lock as plain text rows whose wording follows the current state. */
@@ -564,7 +563,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun toggleMute() {
         val pk = pkgOnDisplay
         if (pk == null) {
-            Toast.makeText(this, "App not detected on this display yet", Toast.LENGTH_SHORT).show()
+            Ui.toast(this, "App not detected on this display yet")
             return
         }
         val want = !muted
@@ -602,7 +601,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             val c = getSharedPreferences("hints", MODE_PRIVATE)
             if (!c.getBoolean("fs_hint", false)) {
                 c.edit().putBoolean("fs_hint", true).apply()
-                Toast.makeText(this, "Tap the bubble for the controls and to leave full screen.", Toast.LENGTH_LONG).show()
+                Ui.toast(this, "Tap the bubble for the controls and to leave full screen.", long = true)
             }
         }
     }
@@ -695,7 +694,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             val r = Vd.service?.setSurface(displayId, holder.surface)
             if (r != null && r != "OK") {
                 Vd.log("setSurface: $r")
-                Toast.makeText(this, "Viewer failed, see log on main screen", Toast.LENGTH_LONG).show()
+                Ui.toast(this, "Viewer failed, see log on main screen", long = true)
             }
         } catch (t: Throwable) { Vd.log("setSurface: $t") }
     }

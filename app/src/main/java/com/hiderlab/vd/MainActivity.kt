@@ -32,7 +32,6 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
@@ -219,21 +218,21 @@ class MainActivity : Activity() {
             Ui.add(body, Ui.button(this, "Download", Ui.Kind.FILLED) {
                 dlg.dismiss()
                 try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.page))) }
-                catch (_: Throwable) { Toast.makeText(this, "No browser found", Toast.LENGTH_SHORT).show() }
+                catch (_: Throwable) { Ui.toast(this, "No browser found") }
             }, top = 16)
             Ui.add(body, Ui.button(this, "Later", Ui.Kind.TEXT) { dlg.dismiss() }, top = 4)
         }
     }
 
     private fun checkUpdatesNow() {
-        Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
+        Ui.toast(this, "Checking for updates…")
         bg {
             val r = Updater.check(applicationContext)
             runOnUiThread {
                 when (r) {
                     is Updater.Result.Newer -> showUpdate(r.release)
-                    is Updater.Result.UpToDate -> Toast.makeText(this, "You're up to date", Toast.LENGTH_SHORT).show()
-                    is Updater.Result.Failed -> Toast.makeText(this, "Couldn't check: ${r.why}", Toast.LENGTH_SHORT).show()
+                    is Updater.Result.UpToDate -> Ui.toast(this, "You're up to date")
+                    is Updater.Result.Failed -> Ui.toast(this, "Couldn't check: ${r.why}")
                 }
             }
         }
@@ -927,7 +926,7 @@ class MainActivity : Activity() {
                     Vd.removePreset(this, a.pkg)
                 } else {
                     Vd.savePreset(this, a.pkg, sel)
-                    Toast.makeText(this, "Saved with ${if (sel) "landscape" else "portrait"} and this size", Toast.LENGTH_SHORT).show()
+                    Ui.toast(this, "Saved with ${if (sel) "landscape" else "portrait"} and this size")
                 }
                 presetLabel(); renderPresets()
             }
@@ -964,7 +963,7 @@ class MainActivity : Activity() {
     private fun launchApp(pkg: String, landscape: Boolean) {
         // A second tap while the first launch is still starting must not start another copy.
         if (!launching.add(pkg)) {
-            Toast.makeText(this, "${Apps.label(this, pkg)} is already launching", Toast.LENGTH_SHORT).show()
+            Ui.toast(this, "${Apps.label(this, pkg)} is already launching")
             return
         }
         hidingPkgs.remove(pkg)
@@ -977,7 +976,7 @@ class MainActivity : Activity() {
                     // changed since this one was, offer a relaunch; otherwise there is nothing to apply.
                     val changes = changedSettings(pkg, landscape, Vd.display(runningOn))
                     runOnUiThread {
-                        if (changes.isEmpty()) Toast.makeText(this, "${Apps.label(this, pkg)} is already running", Toast.LENGTH_SHORT).show()
+                        if (changes.isEmpty()) Ui.toast(this, "${Apps.label(this, pkg)} is already running")
                         else confirmRelaunch(pkg, landscape, changes)
                     }
                     return@bg
@@ -987,7 +986,7 @@ class MainActivity : Activity() {
                     runOnUiThread { showUnsupported() }
                     return@bg
                 }
-                runOnUiThread { Toast.makeText(this, "Launching ${Apps.label(this, pkg)}…", Toast.LENGTH_SHORT).show() }
+                runOnUiThread { Ui.toast(this, "Launching ${Apps.label(this, pkg)}…") }
                 val id = Vd.freeDisplay(applicationContext, landscape, Vd.appCfg(applicationContext, pkg), Vd.refreshFor(applicationContext, pkg))
                 if (id >= 0) {
                     log("Launch $pkg on #$id:\n" + Vd.launch(applicationContext, pkg, id))
@@ -1006,8 +1005,8 @@ class MainActivity : Activity() {
                     if (!up) {
                         log(Vd.diagnose(pkg, id))
                         runOnUiThread {
-                            Toast.makeText(this, "This phone didn't open ${Apps.label(this, pkg)} on the hidden display. " +
-                                "It may not support apps on secondary displays. Turn on Debug log and share it.", Toast.LENGTH_LONG).show()
+                            Ui.toast(this, "This phone didn't open ${Apps.label(this, pkg)} on the hidden display. " +
+                                "It may not support apps on secondary displays. Turn on Debug log and share it.", long = true)
                         }
                     }
                     // Once the process exists, set its sound state again.
@@ -1030,7 +1029,7 @@ class MainActivity : Activity() {
             onSave = { c ->
                 Vd.saveSizeCfg(this, c)
                 val p = Vd.sizeFor(this, false)
-                Toast.makeText(this, "New displays: ${p.first}x${p.second}", Toast.LENGTH_SHORT).show()
+                Ui.toast(this, "New displays: ${p.first}x${p.second}")
             },
             onReset = { Vd.saveSizeCfg(this, Vd.SizeCfg(true, Vd.DEF_WIDTH, 1600, Vd.DEF_DPI)) }
         )
@@ -1169,7 +1168,7 @@ class MainActivity : Activity() {
 
             Ui.add(body, Ui.button(this, "Save", Ui.Kind.FILLED) {
                 val err = valid()
-                if (err != null) { Toast.makeText(this, err, Toast.LENGTH_SHORT).show(); return@button }
+                if (err != null) { Ui.toast(this, err); return@button }
                 onSave(current())
                 dlg.dismiss()
             }, top = 14)
@@ -1338,7 +1337,7 @@ class MainActivity : Activity() {
                 Ui.add(col, Ui.button(this, "Set custom value", Ui.Kind.FILLED) {
                     val v = e.text.toString().toIntOrNull()
                     if (v == null || v < min || v > max) {
-                        Toast.makeText(this, "Enter $min–$max", Toast.LENGTH_SHORT).show()
+                        Ui.toast(this, "Enter $min–$max")
                     } else pick(v)
                 }, top = 12)
             }
@@ -1409,7 +1408,7 @@ class MainActivity : Activity() {
                 Ui.add(col, Ui.button(this, "Set custom value", Ui.Kind.FILLED) {
                     val v = e.text.toString().toIntOrNull()
                     if (v == null || v < 1 || v > AppSettings.MAX_HZ) {
-                        Toast.makeText(this, "Enter 1–${AppSettings.MAX_HZ}", Toast.LENGTH_SHORT).show()
+                        Ui.toast(this, "Enter 1–${AppSettings.MAX_HZ}")
                     } else pick(v)
                 }, top = 12)
             }
@@ -1626,7 +1625,7 @@ class MainActivity : Activity() {
                         log(Vd.restoreAllAudio(applicationContext))
                         runOnUiThread { refreshTasks() }
                     }
-                    Toast.makeText(this, "Sound restored", Toast.LENGTH_SHORT).show()
+                    Ui.toast(this, "Sound restored")
                 }
             ))
             section("Auto-stop defaults", listOf(
@@ -1676,7 +1675,7 @@ class MainActivity : Activity() {
                 settingsRow("Share log file", "Send the saved log as text") {
                     val t = Debug.text(this)
                     if (t.isEmpty()) {
-                        Toast.makeText(this, "Log is empty", Toast.LENGTH_SHORT).show()
+                        Ui.toast(this, "Log is empty")
                     } else {
                         val i = Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_SUBJECT, "PocketScreen debug log")
@@ -1686,7 +1685,7 @@ class MainActivity : Activity() {
                 },
                 settingsRow("Clear log file", "Delete everything saved so far") {
                     Debug.clear(this)
-                    Toast.makeText(this, "Log cleared", Toast.LENGTH_SHORT).show()
+                    Ui.toast(this, "Log cleared")
                 }
             ))
             showDbgRows(Debug.enabled(this))
