@@ -341,6 +341,21 @@ class MainActivity : Activity() {
         return t
     }
 
+    /** A row of small grey pills, for an app's or display's settings. */
+    private fun pillRow(vararg labels: String): LinearLayout {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        for (l in labels) {
+            val p = Ui.pill(this, l, Ui.MUTED, Ui.SURFACE2, 11f)
+            p.isSingleLine = true
+            p.setPadding(dp(8), dp(3), dp(8), dp(3))
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            if (r.childCount > 0) lp.leftMargin = dp(5)
+            r.addView(p, lp)
+        }
+        return r
+    }
+
     /** Small grey package name shown under an app's name. */
     private fun pkgText(pkg: String): TextView {
         val t = Ui.text(this, pkg, 11.5f, Ui.MUTED)
@@ -401,19 +416,6 @@ class MainActivity : Activity() {
             name.ellipsize = TextUtils.TruncateAt.END
             col.addView(name)
             col.addView(pkgText(pkg))
-            fun pillRow(vararg labels: String): LinearLayout {
-                val r = LinearLayout(this)
-                r.orientation = LinearLayout.HORIZONTAL
-                for (l in labels) {
-                    val p = Ui.pill(this, l, Ui.MUTED, Ui.SURFACE2, 11f)
-                    p.isSingleLine = true
-                    p.setPadding(dp(8), dp(3), dp(8), dp(3))
-                    val lp = LinearLayout.LayoutParams(-2, -2)
-                    if (r.childCount > 0) lp.leftMargin = dp(5)
-                    r.addView(p, lp)
-                }
-                return r
-            }
             Ui.add(col, pillRow(if (landscape) "Landscape" else "Portrait", "${sz.first}×${sz.second}"), top = 6)
             Ui.add(col, pillRow("${sz.third} DPI", hzText(AppSettings.effectiveRefreshRate(this, pkg))), top = 4)
             val cp = LinearLayout.LayoutParams(0, -2, 1f)
@@ -646,11 +648,11 @@ class MainActivity : Activity() {
             tasksBox.addView(emptyNote("Nothing is running. A hidden display is created when you launch an app."))
             return
         }
-        fun detail(d: Vd.Disp) = "${if (d.landscape) "Landscape" else "Portrait"}, ${d.w}x${d.h}" +
-            (if (d.dpi > 0) ", ${d.dpi} DPI" else "")
+        // The display's settings as grey pills, like the Quick launch rows, plus which display it is.
         fun detailLines(d: Vd.Disp, col: LinearLayout) {
-            col.addView(Ui.text(this, detail(d), 13f, Ui.MUTED).also { it.maxLines = 2; it.ellipsize = TextUtils.TruncateAt.END })
-            col.addView(Ui.text(this, "Display #${d.id}, ${hzText(d.fps)}", 12f, Ui.MUTED))
+            Ui.add(col, pillRow(if (d.landscape) "Landscape" else "Portrait", "${d.w}×${d.h}"), top = 6)
+            Ui.add(col, pillRow(*listOfNotNull(if (d.dpi > 0) "${d.dpi} DPI" else null, hzText(d.fps)).toTypedArray()), top = 4)
+            Ui.add(col, pillRow("Display #${d.id}"), top = 4)
         }
 
         val rows = ArrayList<View>()
@@ -677,7 +679,7 @@ class MainActivity : Activity() {
             nameRow.addView(Ui.dot(this, Ui.OK, 8), liveLp)
             nameRow.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
             col.addView(nameRow)
-            col.addView(pkgText(r.pkg).also { it.setPadding(dp(16), 0, 0, 0) }) // lined up with the name, past the dot
+            col.addView(pkgText(r.pkg))
             detailLines(r.display, col)
             val muted = Vd.isMuted(this, r.pkg)
             val pills = LinearLayout(this)
@@ -1512,8 +1514,7 @@ class MainActivity : Activity() {
             val tlp = LinearLayout.LayoutParams(0, -2, 1f)
             tlp.leftMargin = dp(14)
             head.addView(titles, tlp)
-            body.addView(head)
-            Ui.add(body, Ui.text(this, "Settings for this app only.", 14f, Ui.MUTED), top = 10)
+            body.addView(head, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(6) })
             val scroll = ScrollView(this)
             scroll.isVerticalScrollBarEnabled = false
             val col = LinearLayout(this)
