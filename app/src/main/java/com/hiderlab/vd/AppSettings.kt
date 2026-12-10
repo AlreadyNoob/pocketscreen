@@ -51,10 +51,6 @@ object AppSettings {
     fun showStats(c: Context): Boolean = p(c).getBoolean("show_stats", true)
     fun setShowStats(c: Context, on: Boolean) { p(c).edit().putBoolean("show_stats", on).apply() }
 
-    /** Show battery level and temperature in the full screen panel. Off by default. */
-    fun showBattTemp(c: Context): Boolean = p(c).getBoolean("show_batt_temp", false)
-    fun setShowBattTemp(c: Context, on: Boolean) { p(c).edit().putBoolean("show_batt_temp", on).apply() }
-
     /** Open this app's viewer in full screen. Per app, off by default. */
     fun fullscreen(c: Context, pkg: String): Boolean = p(c).getBoolean("fs_$pkg", false)
     fun setFullscreen(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fs_$pkg", on).apply() }

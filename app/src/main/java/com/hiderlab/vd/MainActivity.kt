@@ -340,6 +340,14 @@ class MainActivity : Activity() {
         return t
     }
 
+    /** Small grey package name shown under an app's name. */
+    private fun pkgText(pkg: String): TextView {
+        val t = Ui.text(this, pkg, 11.5f, Ui.MUTED)
+        t.isSingleLine = true
+        t.ellipsize = TextUtils.TruncateAt.MIDDLE
+        return t
+    }
+
     /** App icon with rounded corners. */
     private fun appIcon(pkg: String): ImageView {
         val icon = ImageView(this)
@@ -391,6 +399,7 @@ class MainActivity : Activity() {
             name.isSingleLine = true
             name.ellipsize = TextUtils.TruncateAt.END
             col.addView(name)
+            col.addView(pkgText(pkg))
             col.addView(Ui.text(this, "${if (landscape) "Landscape" else "Portrait"}, ${sz.first}x${sz.second}, ${sz.third} DPI, ${hzText(AppSettings.effectiveRefreshRate(this, pkg))}", 13f, Ui.MUTED)
                 .also { it.maxLines = 2; it.ellipsize = TextUtils.TruncateAt.END })
             if (cfg != null) col.addView(Ui.text(this, "Custom settings", 12f, Ui.ACCENT))
@@ -553,6 +562,7 @@ class MainActivity : Activity() {
         name.isSingleLine = true
         name.ellipsize = TextUtils.TruncateAt.END
         col.addView(name)
+        col.addView(pkgText(a.pkg))
         col.addView(Ui.text(this, "Auto-stopped · ${a.kind}", 13f, Ui.WARN))
         if (a.detail.isNotBlank()) col.addView(Ui.text(this, a.detail, 12f, Ui.MUTED))
         col.addView(Ui.text(this, "Ran for ${Vd.fmtMinutes(a.ranMin)} · Stopped at ${stopTime(a.whenMs)}", 12f, Ui.MUTED))
@@ -586,6 +596,7 @@ class MainActivity : Activity() {
         name.isSingleLine = true
         name.ellipsize = TextUtils.TruncateAt.END
         col.addView(name)
+        col.addView(pkgText(c.pkg))
         val mins = ((System.currentTimeMillis() - c.whenMs) / 60000L).coerceAtLeast(0)
         col.addView(Ui.text(this, "Closed unexpectedly · " + (if (mins < 1) "Just now" else "${Vd.fmtMinutes(mins)} ago"), 13f, Ui.BAD))
         if (c.reason.isNotBlank()) col.addView(Ui.text(this, "Reason: ${c.reason}", 12f, Ui.MUTED))
@@ -653,6 +664,7 @@ class MainActivity : Activity() {
             nameRow.addView(Ui.dot(this, Ui.OK, 8), liveLp)
             nameRow.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
             col.addView(nameRow)
+            col.addView(pkgText(r.pkg).also { it.setPadding(dp(16), 0, 0, 0) }) // lined up with the name, past the dot
             detailLines(r.display, col)
             val muted = Vd.isMuted(this, r.pkg)
             val pills = LinearLayout(this)
@@ -680,13 +692,7 @@ class MainActivity : Activity() {
             more.setOnClickListener {
                 Ui.menu(this, more, listOf(
                     Ui.MenuItem("App Settings") { showAppSettings(r.pkg, r.display.landscape) },
-                    Ui.MenuItem("Stop App", danger = true) {
-                        hidePkg(r.pkg)
-                        bg {
-                            log(Vd.stopAppAndDisplay(applicationContext, r.pkg))
-                            runOnUiThread { refresh() }
-                        }
-                    }
+                    Ui.MenuItem("Stop App", danger = true) { confirmStopApp(r.pkg) }
                 ) + (if (shared) listOf(Ui.MenuItem("Move to its own display") { moveToOwnDisplay(r) }) else emptyList()))
             }
             val muteBtn = IconView(this, if (muted) IconView.MUTED else IconView.VOLUME, 40)
@@ -778,16 +784,22 @@ class MainActivity : Activity() {
                         val tv = Ui.text(this@MainActivity, "", 16f, Ui.TEXT)
                         tv.isSingleLine = true
                         tv.ellipsize = TextUtils.TruncateAt.END
+                        val names = LinearLayout(this@MainActivity)
+                        names.orientation = LinearLayout.VERTICAL
+                        names.addView(tv)
+                        names.addView(pkgText(""))
                         val lp = LinearLayout.LayoutParams(0, -2, 1f)
                         lp.leftMargin = dp(14)
-                        it.addView(tv, lp)
+                        it.addView(names, lp)
                     }
                     val a = shown[position]
                     val iv = row.getChildAt(0) as ImageView
                     iv.tag = a.pkg
                     val cached = Apps.icon(this@MainActivity, a.pkg) { b -> if (iv.tag == a.pkg) iv.setImageBitmap(b) }
                     if (cached != null) iv.setImageBitmap(cached) else iv.setImageDrawable(null)
-                    (row.getChildAt(1) as TextView).text = a.label
+                    val names = row.getChildAt(1) as LinearLayout
+                    (names.getChildAt(0) as TextView).text = a.label
+                    (names.getChildAt(1) as TextView).text = a.pkg
                     return row
                 }
             }
@@ -1473,8 +1485,22 @@ class MainActivity : Activity() {
     /** Everything that is set per app, in one place. Reached from the app's ⋮ menu. */
     private fun showAppSettings(pkg: String, landscape: Boolean) {
         Ui.sheet(this, 0.85f) { body, dlg ->
-            body.addView(Ui.text(this, Apps.label(this, pkg), 22f, Ui.TEXT, bold = true))
-            Ui.add(body, Ui.text(this, "Settings for this app only.", 14f, Ui.MUTED), top = 2)
+            val head = LinearLayout(this)
+            head.orientation = LinearLayout.HORIZONTAL
+            head.gravity = Gravity.CENTER_VERTICAL
+            head.addView(appIcon(pkg), LinearLayout.LayoutParams(dp(52), dp(52)))
+            val titles = LinearLayout(this)
+            titles.orientation = LinearLayout.VERTICAL
+            titles.addView(Ui.text(this, Apps.label(this, pkg), 22f, Ui.TEXT, bold = true).also {
+                it.isSingleLine = true
+                it.ellipsize = TextUtils.TruncateAt.END
+            })
+            titles.addView(pkgText(pkg))
+            val tlp = LinearLayout.LayoutParams(0, -2, 1f)
+            tlp.leftMargin = dp(14)
+            head.addView(titles, tlp)
+            body.addView(head)
+            Ui.add(body, Ui.text(this, "Settings for this app only.", 14f, Ui.MUTED), top = 10)
             val scroll = ScrollView(this)
             scroll.isVerticalScrollBarEnabled = false
             val col = LinearLayout(this)
@@ -1532,7 +1558,7 @@ class MainActivity : Activity() {
 
             section("Sound", listOf(
                 settingsToggle("Allow audio focus while muted",
-                    "A muted app is normally refused audio focus so it can't pause other apps' audio. Turn this on if the app misbehaves when refused. It stays silent, but it can pause other apps' audio.",
+                    "Muted apps are normally refused audio focus. Allow it if the app misbehaves; it stays silent but may pause other apps' audio.",
                     AppSettings.audioFocus(this, pkg)) {
                     AppSettings.setAudioFocus(this, pkg, it)
                     val c = applicationContext
@@ -1597,9 +1623,6 @@ class MainActivity : Activity() {
             section("Behavior", listOf(
                 settingsToggle("Show memory and CPU", "On each running app. Turn off for faster refreshing.", AppSettings.showStats(this)) {
                     AppSettings.setShowStats(this, it)
-                },
-                settingsToggle("Show battery and temperature", "In the full screen panel of the viewer.", AppSettings.showBattTemp(this)) {
-                    AppSettings.setShowBattTemp(this, it)
                 },
                 settingsToggle("Confirm before launching", "Ask first when an app is started from Quick launch or a Relaunch button.", AppSettings.confirmLaunch(this)) {
                     AppSettings.setConfirmLaunch(this, it)
@@ -1683,6 +1706,23 @@ class MainActivity : Activity() {
                 }
             }, top = 16)
             Ui.add(body, Ui.button(this, "Keep running", Ui.Kind.TEXT) { dlg.dismiss() }, top = 4)
+        }
+    }
+
+    /** Asks before closing one app. Destroy display and Stop all have their own prompts. */
+    private fun confirmStopApp(pkg: String) {
+        Ui.sheet(this) { body, dlg ->
+            body.addView(Ui.text(this, "Stop ${Apps.label(this, pkg)}?", 22f, Ui.TEXT, bold = true))
+            Ui.add(body, Ui.text(this, "This closes the app. Anything unsaved in it is lost.", 14f, Ui.MUTED), top = 4)
+            Ui.add(body, Ui.button(this, "Stop", Ui.Kind.DANGER) {
+                dlg.dismiss()
+                hidePkg(pkg)
+                bg {
+                    log(Vd.stopAppAndDisplay(applicationContext, pkg))
+                    runOnUiThread { refresh() }
+                }
+            }, top = 16)
+            Ui.add(body, Ui.button(this, "Cancel", Ui.Kind.TEXT) { dlg.dismiss() }, top = 4)
         }
     }
 
