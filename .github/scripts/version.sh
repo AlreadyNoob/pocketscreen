@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Works out the next version (major.minor.patch) from the commit messages since the last release tag,
-# and writes the release notes. Prints: VERSION=<x.y.z> and writes notes.md in the current directory.
+# and writes the release notes (from .github/release-notes/<version>.md when that file exists). Prints: VERSION=<x.y.z> and writes notes.md in the current directory.
 #
 #   feat: ...            -> minor
 #   fix: ... (or anything else) -> patch
@@ -36,6 +36,11 @@ else
     [ -n "$OTHER" ] && printf '### Other\n%s\n\n' "$OTHER"
     printf 'Changes since %s.\n' "$LAST"
   } > notes.md
+fi
+
+# Hand-written notes for exactly this version, if there are any, replace the ones made from the commit titles.
+if [ -f ".github/release-notes/$VERSION.md" ]; then
+  cp ".github/release-notes/$VERSION.md" notes.md
 fi
 
 echo "VERSION=$VERSION"
