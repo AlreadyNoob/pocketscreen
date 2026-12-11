@@ -162,8 +162,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         landscape = d.landscape
 
         // Match the phone's orientation to the display so it fills the screen.
-        requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        val lockRot = AppSettings.lockRotation(this)
+        requestedOrientation = if (landscape) (if (lockRot) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+        else (if (lockRot) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
             val lp = window.attributes

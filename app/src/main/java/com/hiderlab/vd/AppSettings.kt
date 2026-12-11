@@ -109,6 +109,10 @@ object AppSettings {
     fun exitOpacity(c: Context): Int = p(c).getInt("exit_opacity", 75).coerceIn(0, 100)
     fun setExitOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_opacity", v.coerceIn(0, 100)).apply() }
 
+    /** Keeps the viewer in the display's orientation, so turning the phone never rotates it. */
+    fun lockRotation(c: Context): Boolean = p(c).getBoolean("lock_rotation", true)
+    fun setLockRotation(c: Context, v: Boolean) { p(c).edit().putBoolean("lock_rotation", v).apply() }
+
     /** Size of the floating buttons as a percentage of the default 44 dp. */
     fun floatScale(c: Context): Int = p(c).getInt("float_scale", 100).coerceIn(70, 150)
     fun setFloatScale(c: Context, v: Int) { p(c).edit().putInt("float_scale", v.coerceIn(70, 150)).apply() }

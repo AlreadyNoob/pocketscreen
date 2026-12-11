@@ -1719,6 +1719,9 @@ class MainActivity : Activity() {
                 },
                 settingsToggle("Suppress keyboard requests", "Keyboard only opens from the keyboard icon in the viewer.", AppSettings.suppressKeyboard(this)) {
                     AppSettings.setSuppressKeyboard(this, it)
+                },
+                settingsToggle("Lock rotation in viewer", "The viewer stays in the display's orientation and never rotates when you turn the phone. Applies the next time you open the viewer.", AppSettings.lockRotation(this)) {
+                    AppSettings.setLockRotation(this, it)
                 }
             ))
             section("Floating buttons", floatingRows(), "Drag them anywhere in the viewer. Portrait and landscape remember their own spots.")
