@@ -54,6 +54,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var edgeFromLeft = false
     private var pkgOnDisplay: String? = null
     private var muted = false
+    private var uiLocked = false
     private var lastSub = ""
     private lateinit var box: FrameLayout
     private lateinit var titleView: TextView
@@ -67,6 +68,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private lateinit var rootView: View
     private lateinit var ruleView: View
     private lateinit var bubble: IconView
+    private var macroUi: MacroUi? = null
     private var fullscreen = false
     private var fsDecided = false
     private var bubbleRight = true
@@ -170,7 +172,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         // A translucent window lets the display view punch its own hole in the same frame it draws, so the
-        // overlays (the full screen bubble) move with no stale dark rectangles behind them.
+        // overlays (macro panel, pointers, bubble) move with no stale dark rectangles behind them.
         window.setFormat(PixelFormat.TRANSLUCENT)
 
         backControls = AppSettings.backGesture(this)
@@ -235,6 +237,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         titles.addView(subRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@ViewerActivity, 3) })
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
 
+        uiLocked = AppSettings.uiLocked(this)
         fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
         addBtn(fsIcon)
 
@@ -281,6 +284,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     // ---- touch ----
 
     private fun onDisplayTouch(v: View, e: MotionEvent): Boolean {
+        // While a macro is playing, your own touches on the display are ignored so they cannot clash with its taps.
+        if (Macro.state(displayId) == Macro.PLAYING) return true
         // View-only: touches are swallowed, with a short reminder now and then so it doesn't look broken.
         if (!touchEnabled) {
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -395,6 +400,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     // ---- leaving: only via the arrow ----
 
     private fun leave() {
+        // Unsaved macro changes: ask first (Save / Discard / Keep editing), then come back here.
+        if (macroUi?.confirmLeave { leave() } == true) return
+        macroUi?.dismissAll()
         startActivity(
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -573,6 +581,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         muted = m
     }
 
+    /** Locks or unlocks the floating buttons (macro and exit full screen) so they can't be dragged by accident. */
+    private fun toggleLock() {
+        uiLocked = !uiLocked
+        AppSettings.setUiLocked(this, uiLocked)
+        macroUi?.locked = uiLocked
+        Ui.toast(this, if (uiLocked) "Floating buttons locked in place" else "Floating buttons unlocked")
+    }
+
     private fun showTouch(on: Boolean) {
         touchEnabled = on
     }
@@ -595,6 +611,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val items = ArrayList<Ui.MenuItem>()
         items.add(Ui.MenuItem(if (muted) "Unmute audio" else "Mute audio") { toggleMute() })
         items.add(Ui.MenuItem(if (touchEnabled) "Turn off touch input" else "Turn on touch input") { toggleTouch() })
+        items.add(Ui.MenuItem(if (uiLocked) "Unlock floating buttons" else "Lock floating buttons") { toggleLock() })
         Ui.menu(this, moreIcon, items)
     }
 
@@ -614,6 +631,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         pkgOnDisplay = pkg
         showMuted(Vd.isMuted(this, pkg))
         showTouch(AppSettings.touchInput(this, pkg))
+        // The macro controls exist only for apps that have Macro switched on in their settings.
+        if (macroUi == null && AppSettings.macroEnabled(this, pkg)) {
+            macroUi = MacroUi(this, box, sv, { pkgOnDisplay }, { displayId }, { Triple(dw, dh, rot) }).also { it.locked = uiLocked }
+        }
         if (!fsDecided) {
             fsDecided = true
             if (AppSettings.fullscreen(this, pkg)) setFullscreen(true)
@@ -702,8 +723,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { dx = v.x - e.rawX; dy = v.y - e.rawY; sx = e.rawX; sy = e.rawY; moved = false; wakeBubble(held = true) }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) { moved = true; bubbleDragging = true }
-                    if (moved) {
+                    if (!moved && Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop) { moved = true; if (!uiLocked) bubbleDragging = true }
+                    if (moved && !uiLocked) {
                         val (cl, cr) = cutoutSides()
                         v.x = (e.rawX + dx).coerceIn(cl.toFloat(), (box.width - v.width - cr).toFloat())
                         v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).toFloat())
@@ -713,10 +734,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 MotionEvent.ACTION_UP -> {
                     bubbleDragging = false
                     if (!moved) setFullscreen(false) else {
-                        bubbleRight = v.x + v.width / 2f > box.width / 2f
-                        bubbleFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)
-                        AppSettings.setBubble(this, bubbleRight, bubbleFy, box.width > box.height)
-                        placeBubble()
+                        if (!uiLocked) {
+                            bubbleRight = v.x + v.width / 2f > box.width / 2f
+                            bubbleFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)
+                            AppSettings.setBubble(this, bubbleRight, bubbleFy, box.width > box.height)
+                            placeBubble()
+                        }
                         wakeBubble()
                     }
                 }

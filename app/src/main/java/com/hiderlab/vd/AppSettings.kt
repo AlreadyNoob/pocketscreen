@@ -122,6 +122,18 @@ object AppSettings {
     fun exitFadedOpacity(c: Context): Int = p(c).getInt("exit_faded_opacity", 0).coerceIn(0, 100)
     fun setExitFadedOpacity(c: Context, v: Int) { p(c).edit().putInt("exit_faded_opacity", v.coerceIn(0, 100)).apply() }
 
+    /** How visible the macro button is, 0 (invisible) to 100. */
+    fun macroOpacity(c: Context): Int = p(c).getInt("macro_opacity", 100).coerceIn(0, 100)
+    fun setMacroOpacity(c: Context, v: Int) { p(c).edit().putInt("macro_opacity", v.coerceIn(0, 100)).apply() }
+
+    /** Whether the macro button shows in the viewer for this app. */
+    fun macroEnabled(c: Context, pkg: String): Boolean = p(c).getBoolean("macro_$pkg", true)
+    fun setMacroEnabled(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("macro_$pkg", on).apply() }
+
+    /** True while the floating buttons (macro and exit full screen) are locked in place. */
+    fun uiLocked(c: Context): Boolean = p(c).getBoolean("ui_locked", false)
+    fun setUiLocked(c: Context, on: Boolean) { p(c).edit().putBoolean("ui_locked", on).apply() }
+
     /** Per app: whether touches on the display reach the app. Off makes the viewer view-only. On by default. */
     fun touchInput(c: Context, pkg: String): Boolean = p(c).getBoolean("touch_$pkg", true)
     fun setTouchInput(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("touch_$pkg", on).apply() }

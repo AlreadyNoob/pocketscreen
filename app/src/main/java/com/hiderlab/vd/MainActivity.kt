@@ -1496,7 +1496,7 @@ class MainActivity : Activity() {
         val pcts = (0..100 step 5).toList()
         val rows = ArrayList<View>()
         rows.add(settingsSlider(
-            "Button size", "Size of the the exit full screen button. Applies the next time you open the viewer.",
+            "Button size", "Size of the the floating buttons: exit full screen and the macro button. Applies the next time you open the viewer.",
             (70..150 step 10).toList(), AppSettings.floatScale(this), { "$it%" },
             preview = { val b = exitPreviewButton(); floatPreviewPanel(b) to { v: Int -> styleExitPreview(b, v) } }
         ) { AppSettings.setFloatScale(this, it) })
@@ -1514,6 +1514,16 @@ class MainActivity : Activity() {
             pcts, AppSettings.exitFadedOpacity(this), { opLabel(it) },
             preview = { val b = exitPreviewButton(); floatPreviewPanel(b) to { v: Int -> b.alpha = v / 100f } }
         ) { AppSettings.setExitFadedOpacity(this, it) })
+        rows.add(settingsSlider(
+            "Macro button opacity", "How visible the macro button is. Even when invisible it stays where you left it, and tapping that spot opens the macro panel. Applies the next time you open the viewer.",
+            pcts, AppSettings.macroOpacity(this), { opLabel(it) },
+            preview = {
+                val b = IconButton(this, GlyphView.LIST, 44, 22, "Macro")
+                b.layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+                b.background = Ui.shape(Color.argb(190, 20, 24, 30), Ui.dpf(this, 14f), Color.argb(90, 255, 255, 255), 1)
+                floatPreviewPanel(b) to { v: Int -> b.alpha = v / 100f }
+            }
+        ) { AppSettings.setMacroOpacity(this, it) })
         return rows
     }
 
@@ -1634,6 +1644,15 @@ class MainActivity : Activity() {
             section("Viewer", listOf(
                 settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
                 settingsToggle("Touch input", "Off makes the viewer view-only: touches on the display are ignored. The keyboard still works.", AppSettings.touchInput(this, pkg)) { AppSettings.setTouchInput(this, pkg, it) },
+                settingsToggle("Macro", "Shows the macro button in the viewer. Turning it off also stops this app's running macro.", AppSettings.macroEnabled(this, pkg)) { on ->
+                    AppSettings.setMacroEnabled(this, pkg, on)
+                    if (!on) Thread {
+                        try {
+                            Vd.refreshInfo()
+                            Vd.displays.toList().filter { d -> Vd.tasks(d.id).any { it.second == pkg } }.forEach { Macro.stop(it.id) }
+                        } catch (_: Throwable) {}
+                    }.start()
+                },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",
                     AppSettings.appSuppressKeyboard(this, pkg), AppSettings.suppressKeyboard(this)) { AppSettings.setAppSuppressKeyboard(this, pkg, it) },
                 settingsTri("Back gesture controls the app", "Back inside the viewer goes back inside the app.",
