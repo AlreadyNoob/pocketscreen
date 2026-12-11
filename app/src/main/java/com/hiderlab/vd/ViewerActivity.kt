@@ -63,11 +63,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private lateinit var moreIcon: IconView
     private var touchEnabled = true
     private var lastTouchHint = 0L
-    // Drag speed: how far each finger has moved from where it went down is scaled by this (1 = one to one).
-    private var dragGain = 1f
-    private var showTaps = false
-    private lateinit var tapMarks: TapMarks
-    private val dragStart = android.util.SparseArray<FloatArray>()
     private lateinit var barView: View
     private lateinit var rootView: View
     private lateinit var ruleView: View
@@ -265,9 +260,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         suppressKb = AppSettings.suppressKeyboard(this)
         if (suppressKb) sv.editorAllowed = false
         box.addView(sv, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
-        // Sits over the display, under the floating buttons, and never takes a touch itself.
-        tapMarks = TapMarks(this)
-        box.addView(tapMarks, FrameLayout.LayoutParams(-1, -1))
         buildOverlay()
         root.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
         // The exclusion goes on the full-width box, so it covers the real screen edges even when the
@@ -306,11 +298,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> masked
             else -> return true
         }
-        if (masked == MotionEvent.ACTION_DOWN) { dragGain = AppSettings.dragSpeed(this) / 100f; dragStart.clear(); showTaps = AppSettings.showTaps(this) }
-        if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN) {
-            val k = e.actionIndex
-            dragStart.put(e.getPointerId(k), floatArrayOf(e.getX(k), e.getY(k)))
-        }
         // Every finger goes to the display, so multi-touch works.
         val n = e.pointerCount
         val ids = IntArray(n)
@@ -318,24 +305,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val ys = FloatArray(n)
         for (i in 0 until n) {
             ids[i] = e.getPointerId(i)
-            var vx = e.getX(i)
-            var vy = e.getY(i)
-            // Drag speed: small movements (a tap's wobble) pass unchanged; past the touch slop the extra distance is scaled.
-            val s = if (dragGain != 1f) dragStart.get(ids[i]) else null
-            if (s != null) {
-                val dx = vx - s[0]
-                val dy = vy - s[1]
-                val d = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                val dead = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
-                if (d > dead) {
-                    val k = (dead + (d - dead) * dragGain) / d
-                    vx = s[0] + dx * k
-                    vy = s[1] + dy * k
-                }
-            }
-            if (showTaps) tapMarks.set(ids[i], v.left + vx.coerceIn(0f, v.width.toFloat()), v.top + vy.coerceIn(0f, v.height.toFloat()))
-            val bx = (vx * dw / v.width).coerceIn(0f, (dw - 1).toFloat())
-            val by = (vy * dh / v.height).coerceIn(0f, (dh - 1).toFloat())
+            val bx = (e.getX(i) * dw / v.width).coerceIn(0f, (dw - 1).toFloat())
+            val by = (e.getY(i) * dh / v.height).coerceIn(0f, (dh - 1).toFloat())
             // buffer coordinates -> the display's rotated (logical) coordinates
             when (rot) {
                 1 -> { xs[i] = by; ys[i] = dw - 1 - bx }
@@ -343,10 +314,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 2 -> { xs[i] = dw - 1 - bx; ys[i] = dh - 1 - by }
                 else -> { xs[i] = bx; ys[i] = by }
             }
-        }
-        if (showTaps) {
-            if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) for (i in 0 until n) tapMarks.lift(ids[i])
-            else if (masked == MotionEvent.ACTION_POINTER_UP) tapMarks.lift(ids[e.actionIndex])
         }
         touches++
         // Android normally hands a view its touches once per frame, a frame late and smoothed. Ask for them
@@ -628,7 +595,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val items = ArrayList<Ui.MenuItem>()
         items.add(Ui.MenuItem(if (muted) "Unmute audio" else "Mute audio") { toggleMute() })
         items.add(Ui.MenuItem(if (touchEnabled) "Turn off touch input" else "Turn on touch input") { toggleTouch() })
-        items.add(Ui.MenuItem(if (AppSettings.showTaps(this)) "Hide taps" else "Show taps") { AppSettings.setShowTaps(this, !AppSettings.showTaps(this)) })
         Ui.menu(this, moreIcon, items)
     }
 
@@ -843,62 +809,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 }
 
 /** A row of small pills that shows as many whole pills as fit and hides the rest, so none is cut in half. */
-/** A ring under each finger that is on the display, at the spot the touch is sent to. It fades out after the finger lifts. */
-private class TapMarks(ctx: Context) : View(ctx) {
-    private class Ghost(val x: Float, val y: Float, val t: Long)
-    private val live = android.util.SparseArray<FloatArray>()
-    private val ghosts = ArrayList<Ghost>()
-    private val radius = Ui.dp(ctx, 22).toFloat()
-    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.FILL; color = android.graphics.Color.WHITE
-    }
-    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = Ui.dp(ctx, 2).toFloat(); color = android.graphics.Color.WHITE
-    }
-    private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = Ui.dp(ctx, 4).toFloat(); color = android.graphics.Color.BLACK
-    }
-
-    init {
-        isClickable = false
-        isFocusable = false
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    fun set(id: Int, x: Float, y: Float) {
-        live.put(id, floatArrayOf(x, y))
-        invalidate()
-    }
-
-    fun lift(id: Int) {
-        val p = live.get(id) ?: return
-        live.remove(id)
-        ghosts.add(Ghost(p[0], p[1], android.os.SystemClock.uptimeMillis()))
-        invalidate()
-    }
-
-    override fun onDraw(c: android.graphics.Canvas) {
-        val now = android.os.SystemClock.uptimeMillis()
-        val iter = ghosts.iterator()
-        while (iter.hasNext()) {
-            val g = iter.next()
-            val k = 1f - (now - g.t) / 350f
-            if (k <= 0f) iter.remove() else mark(c, g.x, g.y, k)
-        }
-        for (i in 0 until live.size()) mark(c, live.valueAt(i)[0], live.valueAt(i)[1], 1f)
-        if (ghosts.isNotEmpty()) postInvalidateOnAnimation()
-    }
-
-    private fun mark(c: android.graphics.Canvas, x: Float, y: Float, k: Float) {
-        fill.alpha = (70 * k).toInt()
-        edge.alpha = (110 * k).toInt()
-        ring.alpha = (230 * k).toInt()
-        c.drawCircle(x, y, radius, fill)
-        c.drawCircle(x, y, radius, edge)
-        c.drawCircle(x, y, radius, ring)
-    }
-}
-
 private class FitRow(ctx: Context) : ViewGroup(ctx) {
     private val gap = Ui.dp(ctx, 5)
     private var shown = 0
