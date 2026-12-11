@@ -118,6 +118,10 @@ object AppSettings {
     fun dragSpeed(c: Context): Int = p(c).getInt("drag_speed", 100).coerceIn(25, 400)
     fun setDragSpeed(c: Context, v: Int) { p(c).edit().putInt("drag_speed", v.coerceIn(25, 400)).apply() }
 
+    /** Draws a ring on the viewer where each finger is touching, which is where the touch is sent to the display. */
+    fun showTaps(c: Context): Boolean = p(c).getBoolean("show_taps", false)
+    fun setShowTaps(c: Context, v: Boolean) { p(c).edit().putBoolean("show_taps", v).apply() }
+
     /** Seconds without a touch before the exit bubble fades; 0 = it never fades. */
     fun exitFadeSecs(c: Context): Int = p(c).getInt("exit_fade_secs", 0).coerceIn(0, 60)
     fun setExitFadeSecs(c: Context, v: Int) { p(c).edit().putInt("exit_fade_secs", v.coerceIn(0, 60)).apply() }

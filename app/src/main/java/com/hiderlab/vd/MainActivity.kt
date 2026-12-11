@@ -1704,7 +1704,10 @@ class MainActivity : Activity() {
                 settingsSlider(
                     "Drag speed", "How far a drag moves on the app compared with your finger. Higher scrolls and swipes farther, lower is gentler. Taps and tiny movements are not changed. Applies from your next touch.",
                     listOf(25, 50, 75, 100, 125, 150, 200, 250, 300, 400), AppSettings.dragSpeed(this), { if (it == 100) "Normal" else "$it%" }
-                ) { AppSettings.setDragSpeed(this, it) }
+                ) { AppSettings.setDragSpeed(this, it) },
+                settingsToggle("Show taps", "Draws a ring on the viewer where each finger is touching the display, which is where the touch is sent. It fades after you lift.", AppSettings.showTaps(this)) {
+                    AppSettings.setShowTaps(this, it)
+                }
             ))
             section("Floating buttons", floatingRows(), "Drag them anywhere in the viewer. Portrait and landscape remember their own spots.")
             section("Updates", listOf(
