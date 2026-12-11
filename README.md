@@ -29,7 +29,8 @@ PocketScreen creates those displays, launches your apps on them, and gives you a
 | | |
 | :-- | :-- |
 | **Hidden displays** | One app per display, with the orientation, size, DPI and refresh rate you choose. |
-| **Viewer** | Mirrors the display and sends your touches and keyboard to the app. Full screen mode with a floating bubble. |
+| **Viewer** | Mirrors the display and sends your touches and keyboard to the app. Full screen mode with a floating exit button, and a lock so it never rotates. |
+| **Macros** | Build a sequence of taps, holds, long presses and swipes and play it on the hidden display while you use your phone. |
 | **Auto-stop** | Stop an app at a battery level, a temperature, after a set time, or at a clock time. |
 | **Quick launch** | Save an app and start it again with one tap. |
 | **Mute per app** | Silences an app without it pausing the music or video in another app. |
@@ -52,8 +53,8 @@ PocketScreen creates those displays, launches your apps on them, and gives you a
 
 1. Tap **Launch app**, pick an app, choose **Portrait** or **Landscape**, and confirm. A hidden display is created and the app starts on it.
 2. The app appears under **Running now** with its display, size, how long it has been running and, if a time limit applies, how long is left.
-3. Tap a running app to open the **viewer**. The keyboard icon opens the on-screen keyboard, and the corner-brackets icon enters full screen.
-4. Use the app's **⋮** menu for the rest: mute, auto-stop, settings, stop the app.
+3. Tap a running app to open the **viewer**. The keyboard icon opens the on-screen keyboard, the diagonal-arrows icon enters full screen, and the viewer's **⋮** menu holds mute, touch input on/off, and lock floating buttons.
+4. Use the app's **⋮** menu on the main screen for the rest: mute, auto-stop, settings, stop the app.
 
 ## Features
 
@@ -65,8 +66,15 @@ PocketScreen creates those displays, launches your apps on them, and gives you a
 - **Auto-stop** per app, with defaults in Settings: stop at a battery level (when not charging) and/or after running for a set time. Presets or any custom value. Stopping an app also removes its display.
 - **Stats:** approximate memory (PSS) and CPU share per app. CPU is an average over the last few minutes, as a share of the whole CPU.
 - **Cleanup:** displays with nothing on them are removed automatically after about 30 seconds.
+- **Macros:** the macro button in the viewer (switch it off per app in App Settings) opens a panel for placing numbered pointers on the picture and playing them on the hidden display, so it keeps running while you use the phone.
+  - Pointer types: **Tap**, **Hold** (for a set time, until the round ends, or forever), **Long press** and **Swipe**. A swipe is timed, or **Forever**: it stays down and swings back and forth between its two points at a speed you set, until you pause or stop.
+  - Each pointer can have its own wait. A macro also has a default wait, a repeat setting (once, forever or a number of rounds), a stop-after time and a start countdown.
+  - Pause, resume and stop. Each app can keep several saved macros: rename, duplicate or delete them. Leaving with unsaved changes asks first. While a macro plays, your own touches on the display are ignored.
 - **Viewer options:** the back gesture can control the app or be ignored, and the keyboard can be kept from popping up unless you ask for it.
-- **Full screen:** the corner-brackets icon in the viewer (or Open in full screen in an app's settings) hides the top bar so the display fills the screen, with black bars if the shapes differ. A draggable bubble opens a panel with how long the app has run, Back, Keyboard, Main menu and Exit full screen. Memory and CPU, and battery and temperature, show in it when their toggles in Settings are on.
+- **Full screen:** the diagonal-arrows icon in the viewer (or Open in full screen in an app's settings) hides the top bar so the display fills the screen, with black bars if the shapes differ. A draggable button leaves full screen.
+- **Floating buttons:** Settings → Floating buttons sets their size (70–150%), the macro button's opacity, and whether the exit button fades when idle (and how visible it is then). They remember separate spots for portrait and landscape. **Lock floating buttons** in the viewer's ⋮ menu stops them being dragged by accident.
+- **Touch input:** the viewer's ⋮ menu (or App Settings) can turn touch input off, making the viewer view-only. The keyboard still works.
+- **Lock rotation in viewer:** Settings → Behavior. On by default: the viewer stays in the display's orientation and never rotates when you turn the phone.
 - **Updates:** Settings → Updates checks GitHub for a newer release (also automatically, at most twice a day; can be turned off). It opens the release page, nothing installs by itself.
 - **Look:** Material-style light and dark themes that follow the system.
 - **Debug log:** off by default, writes to a file only, and can be shared from Settings.
@@ -106,7 +114,7 @@ Versions follow `major.minor.patch` and are worked out from the commit messages 
 | `feat:` | minor |
 | `fix:`, or anything else | patch |
 
-The highest one since the last release wins, and it moves up by one step at a time. The release notes are built from the same messages ("New", "Fixed", "Other"), so write them as a short sentence of what changed. The first release uses `appVersion` in `gradle.properties`. The Android version code is the CI run number, so every build installs over the last one.
+The highest one since the last release wins, and it moves up by one step at a time. The release notes are built from the same messages ("New", "Fixed", "Other"), so write them as a short sentence of what changed. To write them by hand instead, put them in `.github/release-notes/<version>.md`: when a file for the version exists, it is used as the release notes. The first release uses `appVersion` in `gradle.properties`. The Android version code is the CI run number, so every build installs over the last one.
 
 The debug build is signed with `app/hiderlab.jks`, a key that is committed to the repository on purpose so that builds keep the same signature. It is not a secret and not a release-grade key.
 
@@ -116,6 +124,8 @@ The debug build is signed with `app/hiderlab.jks`, a key that is committed to th
 | --- | --- |
 | `MainActivity.kt` | Main screen: launch, quick launch, running list, Settings |
 | `ViewerActivity.kt`, `DirectInput.kt` | The viewer, touch and keyboard input |
+| `Macro.kt`, `MacroUi.kt` | The macro player (runs in the app) and the macro editor drawn over the viewer |
+| `Glyphs.kt` | Small icons drawn for the macro editor |
 | `Vd.kt` | App-side logic: displays, launching, mute, auto-stop, presets, stats |
 | `VdService.kt`, `IVdService.aidl` | The service that runs through Shizuku |
 | `HostService.kt` | Foreground notification and the auto-stop checks |
