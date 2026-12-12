@@ -326,7 +326,7 @@ class HostService : Service() {
             this, 1, Intent(this, HostService::class.java).setAction(ACTION_STOP_ALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_pocketscreen)
             .setContentTitle("PocketScreen")
             .setContentText(statusText(apps))
@@ -334,8 +334,9 @@ class HostService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_delete), "Stop all", stop).build())
-            .build()
+        // Nothing to stop, so no button for it.
+        if (apps.isNotEmpty()) b.addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_delete), "Stop all", stop).build())
+        return b.build()
     }
 
     private val checking = AtomicBoolean(false)

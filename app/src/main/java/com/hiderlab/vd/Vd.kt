@@ -233,6 +233,18 @@ object Vd {
      */
     fun stopAppAndDisplay(ctx: Context, pkg: String): String {
         val id = displayOf(pkg)
+        // Killing an app while its window is still on the hidden display leaves the phone's navigation gestures
+        // frozen for about 5 s afterwards. So when nothing else runs on the display, remove it first, which
+        // closes the app's windows cleanly, and only then force-stop the app.
+        if (id != null && tasks(id).none { it.second != pkg && it.second != ctx.packageName }) {
+            ParkActivity.finishAll()
+            try { service?.releaseDisplay(id) } catch (_: Throwable) {}
+            val first = stopApp(ctx, pkg)
+            refreshInfo()
+            stopHostIfIdle(ctx)
+            changed()
+            return first
+        }
         var r = stopApp(ctx, pkg)
         if (id != null) {
             var tries = 0
