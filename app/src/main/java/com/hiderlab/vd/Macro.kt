@@ -318,13 +318,26 @@ object Macro {
             if (a != null) go(pendingIn, a)
         }
 
+        private var failed = false
+
+        /** The hidden display can't be reached any more: say so in the debug log and stop, instead of "playing" on. */
+        private fun fail(why: String) {
+            if (failed) return
+            failed = true
+            Debug.write("macro: stopped, $why")
+            handler.post { if (state != STOPPED) end() }
+        }
+
         private fun send(action: Int, actionIndex: Int) {
-            val svc = Vd.service ?: return
+            val svc = Vd.service
+            if (svc == null) { fail("not connected to the hidden display service"); return }
             val n = active.size
             val ids = IntArray(n) { active[it] }
             val xs = FloatArray(n) { pos[active[it]]!![0] }
             val ys = FloatArray(n) { pos[active[it]]!![1] }
-            try { svc.touchPointersAt(id, action, actionIndex, downTime, SystemClock.uptimeMillis(), ids, xs, ys) } catch (_: Throwable) {}
+            try { svc.touchPointersAt(id, action, actionIndex, downTime, SystemClock.uptimeMillis(), ids, xs, ys) }
+            catch (t: android.os.RemoteException) { fail("the display service stopped answering: $t") }
+            catch (_: Throwable) {}
         }
 
         private fun press(pid: Int, x: Float, y: Float) {
