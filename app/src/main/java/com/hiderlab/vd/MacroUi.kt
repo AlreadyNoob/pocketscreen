@@ -103,7 +103,6 @@ class MacroUi(
                 counting = false
                 countView.visibility = View.GONE
                 val (w, h, r) = geo()
-                Macro.wakeCtx = act.applicationContext
                 Macro.start(displayId(), cfg, w, h, r)
                 restyle()
                 refresh()
@@ -1340,7 +1339,6 @@ class MacroUi(
                     hole(countView)
                     ui.postDelayed(countTick, 1000L)
                 } else {
-                    Macro.wakeCtx = act.applicationContext
                     Macro.start(id, cfg, w, h, r)
                 }
             }

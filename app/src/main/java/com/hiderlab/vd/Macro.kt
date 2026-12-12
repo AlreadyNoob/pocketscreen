@@ -90,29 +90,7 @@ object Macro {
     private val handler = Handler(thread.looper)
     private val runners = ConcurrentHashMap<Int, Runner>()
 
-    private fun changed() {
-        syncWake()
-        try { onState?.invoke() } catch (_: Throwable) {}
-    }
-
-    /** Set by the viewer so a playing macro can keep the CPU awake. */
-    @Volatile var wakeCtx: Context? = null
-    private var wake: android.os.PowerManager.WakeLock? = null
-
-    /** While a macro plays the phone must not doze, or its timers stop and it freezes while still showing as running. */
-    @Synchronized private fun syncWake() {
-        val c = wakeCtx ?: return
-        try {
-            if (anyPlaying()) {
-                val w = wake ?: c.getSystemService(android.os.PowerManager::class.java)
-                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "PocketScreen:macro")
-                    .also { it.setReferenceCounted(false); wake = it }
-                if (!w.isHeld) w.acquire(6 * 60 * 60 * 1000L)
-            } else {
-                wake?.let { if (it.isHeld) it.release() }
-            }
-        } catch (_: Throwable) {}
-    }
+    private fun changed() { try { onState?.invoke() } catch (_: Throwable) {} }
 
     /** All of a run's work happens on the macro thread, one piece at a time. */
     private class Runner(
