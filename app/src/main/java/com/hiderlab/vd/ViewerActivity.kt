@@ -423,11 +423,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                 MotionEvent.ACTION_MOVE -> for (k in 0 until e.pointerCount) fingers[e.getPointerId(k)]?.set(e.getX(k) + ox, e.getY(k) + oy)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
                     fingers.remove(e.getPointerId(i))?.let { rings.add(Triple(it.x, it.y, android.os.SystemClock.uptimeMillis())) }
-                MotionEvent.ACTION_CANCEL -> {
-                    for (p in fingers.values) rings.add(Triple(p.x, p.y, android.os.SystemClock.uptimeMillis()))
-                    fingers.clear()
-                }
+                MotionEvent.ACTION_CANCEL -> lift()
             }
+            invalidate()
+        }
+
+        /** Every finger lets go at once: each circle turns into the fading ring. */
+        fun lift() {
+            for (p in fingers.values) rings.add(Triple(p.x, p.y, android.os.SystemClock.uptimeMillis()))
+            fingers.clear()
             invalidate()
         }
 
@@ -533,6 +537,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun cancelHeldTouch() {
         if (!heldTouch) return
         heldTouch = false
+        taps?.lift() // the "Show taps" circles let go too
         try {
             Vd.service?.touchPointersAt(displayId, MotionEvent.ACTION_CANCEL, 0, heldDownTime,
                 android.os.SystemClock.uptimeMillis(), heldIds, heldXs, heldYs)
