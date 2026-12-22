@@ -456,9 +456,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun onDisplayTouch(v: View, e: MotionEvent): Boolean {
         // While a macro is playing, your own touches on the display are ignored so they cannot clash with its taps.
-        if (Macro.state(displayId) == Macro.PLAYING) return true
         // View-only: touches are swallowed. The "Touch input off" pill at the top says so.
-        if (!touchEnabled) return true
+        // Either way, a touch we already started on the display must not be left hanging.
+        if (Macro.state(displayId) == Macro.PLAYING || !touchEnabled) { cancelHeldTouch(); return true }
         val masked = e.actionMasked
         val action = when (masked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL,
@@ -491,7 +491,52 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         try {
             Vd.service?.touchPointersAt(displayId, action, e.actionIndex, e.downTime, e.eventTime, ids, xs, ys)
         } catch (_: Throwable) {}
+        trackHeldTouch(e, masked, ids, xs, ys)
         return true
+    }
+
+    // The touch we have started on the display and not ended yet: the display keeps holding a finger until it is
+    // told the finger went up, so if we stop forwarding mid-touch (touch input turned off, a macro starting) we
+    // have to end it ourselves.
+    private var heldTouch = false
+    private var heldDownTime = 0L
+    private var heldIds = IntArray(0)
+    private var heldXs = FloatArray(0)
+    private var heldYs = FloatArray(0)
+
+    private fun trackHeldTouch(e: MotionEvent, masked: Int, ids: IntArray, xs: FloatArray, ys: FloatArray) {
+        when (masked) {
+            MotionEvent.ACTION_DOWN -> { heldTouch = true; heldDownTime = e.downTime }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> heldTouch = false
+        }
+        if (!heldTouch) return
+        if (masked == MotionEvent.ACTION_POINTER_UP) {
+            // The finger that is lifting is no longer down.
+            val skip = e.actionIndex
+            val m = ids.size - 1
+            heldIds = IntArray(m)
+            heldXs = FloatArray(m)
+            heldYs = FloatArray(m)
+            var k = 0
+            for (i in ids.indices) {
+                if (i == skip) continue
+                heldIds[k] = ids[i]; heldXs[k] = xs[i]; heldYs[k] = ys[i]
+                k++
+            }
+            if (m == 0) heldTouch = false
+        } else {
+            heldIds = ids; heldXs = xs; heldYs = ys
+        }
+    }
+
+    /** Cancels the touch we left open on the display, if any: nothing in the app gets tapped. */
+    private fun cancelHeldTouch() {
+        if (!heldTouch) return
+        heldTouch = false
+        try {
+            Vd.service?.touchPointersAt(displayId, MotionEvent.ACTION_CANCEL, 0, heldDownTime,
+                android.os.SystemClock.uptimeMillis(), heldIds, heldXs, heldYs)
+        } catch (_: Throwable) {}
     }
 
     // ---- keyboard ----
@@ -809,6 +854,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun showTouch(on: Boolean) {
         touchEnabled = on
+        if (!on) cancelHeldTouch() // a finger still held on the screen is let go of right now
         redrawSub()
     }
 
