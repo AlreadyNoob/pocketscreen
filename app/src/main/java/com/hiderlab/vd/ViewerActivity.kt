@@ -1230,11 +1230,25 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         return false
     }
 
-    /** Width of the camera cutout on the left and right of the window. The bubble stays out of it: the system doesn't draw views there. */
-    private fun cutoutSides(): Pair<Int, Int> {
-        if (Build.VERSION.SDK_INT < 28) return 0 to 0
-        val c = window.decorView.rootWindowInsets?.displayCutout ?: return 0 to 0
-        return c.safeInsetLeft to c.safeInsetRight
+    /**
+     * The furthest left and right a bubble whose top is at [y] can go. It stays clear of the camera cutout, but only of
+     * the cutout itself: a camera on the left edge no longer keeps the bubble out of the whole strip beside it, only
+     * out of the height it really covers. A cutout that doesn't touch the left or right edge (the usual one at the
+     * top middle) doesn't limit it at all.
+     */
+    private fun bubbleXRange(y: Float, size: Int): Pair<Float, Float> {
+        val m = Ui.dp(this, 12)
+        var l = 0
+        var r = 0
+        if (Build.VERSION.SDK_INT >= 28) {
+            val w = box.width
+            for (rc in window.decorView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()) {
+                if (rc.bottom <= y - m || rc.top >= y + size + m) continue
+                if (rc.left <= 0) l = maxOf(l, rc.right) else if (rc.right >= w) r = maxOf(r, w - rc.left)
+            }
+        }
+        val minX = (m + l).toFloat()
+        return minX to maxOf(minX, (box.width - size - m - r).toFloat())
     }
 
     /**
@@ -1329,9 +1343,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         if (!::bubble.isInitialized || box.width <= 0 || menuItems.isEmpty()) return
         val size = bubble.layoutParams.width
         val m = Ui.dp(this, 12)
-        val (cl, cr) = cutoutSides()
-        val minX = (m + cl).toFloat()
-        val maxX = maxOf(minX, (box.width - size - m - cr).toFloat())
+        val (minX, maxX) = bubbleXRange(bubble.y, size)
         val dirX = if (bubble.x + size / 2f > box.width / 2f) -1 else 1
         val roomX = if (dirX < 0) bubble.x - minX else maxX - bubble.x
         val down = bubble.y + size / 2f < box.height / 2f
@@ -1368,12 +1380,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
         val size = bubble.layoutParams.width
         val m = Ui.dp(this, 12)
-        val (cl, cr) = cutoutSides()
-        val minX = (m + cl).toFloat()
-        val maxX = maxOf(minX, (box.width - size - m - cr).toFloat())
+        val y = m + bubbleFy.coerceIn(0f, 1f) * (box.height - size - 2 * m).coerceAtLeast(0)
+        val (minX, maxX) = bubbleXRange(y, size)
         bubble.x = if (!AppSettings.bubbleSnap(this) && bubbleFx >= 0f) minX + bubbleFx.coerceIn(0f, 1f) * (maxX - minX)
             else if (bubbleRight) maxX else minX
-        bubble.y = m + bubbleFy.coerceIn(0f, 1f) * (box.height - size - 2 * m).coerceAtLeast(0)
+        bubble.y = y
         if (menuOpen) layoutMenu()
     }
 
@@ -1399,11 +1410,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                         if (!uiLocked) { bubbleDragging = true; if (menuOpen) setMenu(false) }
                     }
                     if (moved && !uiLocked) {
-                        val (cl, cr) = cutoutSides()
                         val m = Ui.dp(this, 12)
-                        val minX = (m + cl).toFloat()
-                        v.x = (e.rawX + dx).coerceIn(minX, maxOf(minX, (box.width - v.width - m - cr).toFloat()))
-                        v.y = (e.rawY + dy).coerceIn(m.toFloat(), maxOf(m, box.height - v.height - m).toFloat())
+                        val ny = (e.rawY + dy).coerceIn(m.toFloat(), maxOf(m, box.height - v.height - m).toFloat())
+                        val (minX, maxX) = bubbleXRange(ny, v.height)
+                        v.x = (e.rawX + dx).coerceIn(minX, maxX)
+                        v.y = ny
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> { bubbleDragging = false; placeBubble(); wakeBubble() }
@@ -1419,9 +1430,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                                 bubbleFx = -1f
                                 AppSettings.setBubble(this, bubbleRight, bubbleFy, land)
                             } else {
-                                val (cl, cr) = cutoutSides()
-                                val minX = (m + cl).toFloat()
-                                val availX = maxOf(1f, (box.width - v.width - m - cr) - minX)
+                                val (minX, maxX) = bubbleXRange(v.y, v.height)
+                                val availX = maxOf(1f, maxX - minX)
                                 bubbleFx = ((v.x - minX) / availX).coerceIn(0f, 1f)
                                 bubbleRight = bubbleFx > 0.5f
                                 AppSettings.setBubbleFree(this, bubbleFx, bubbleFy, land)

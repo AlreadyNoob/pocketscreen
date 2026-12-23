@@ -61,9 +61,13 @@ object AppSettings {
     fun setShowFps(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fps_$pkg", on).apply() }
 
 
-    /** Show memory and CPU on each running app. On by default; turning it off makes refreshing faster. */
+    /** Show memory and CPU on each running app, and beside the FPS counter in full screen. On by default. */
     fun showStats(c: Context): Boolean = p(c).getBoolean("show_stats", true)
     fun setShowStats(c: Context, on: Boolean) { p(c).edit().putBoolean("show_stats", on).apply() }
+
+    /** Whether a list on the main screen ("quick" or "running") is folded away. */
+    fun folded(c: Context, key: String): Boolean = p(c).getBoolean("fold_$key", false)
+    fun setFolded(c: Context, key: String, on: Boolean) { p(c).edit().putBoolean("fold_$key", on).apply() }
 
     /** Open this app's viewer in full screen. Per app, off by default. */
     fun fullscreen(c: Context, pkg: String): Boolean = p(c).getBoolean("fs_$pkg", false)

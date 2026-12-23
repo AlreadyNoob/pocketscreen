@@ -613,8 +613,10 @@ class IconView(ctx: Context, private var kind: Int, private val sizeDp: Int = 48
             }
             c.drawPath(path, p)
         } else if (kind == MORE) {
-            val gap = minOf(width, height) * 0.16f
-            val r = Ui.dpf(context, 2.4f)
+            // The dots shrink and spread a little on small icons, so they never touch.
+            val s = minOf(width, height).toFloat()
+            val r = minOf(Ui.dpf(context, 2.4f), s * 0.075f)
+            val gap = maxOf(s * 0.16f, r * 2.8f)
             p.style = Paint.Style.FILL
             c.drawCircle(cx, cy - gap, r, p)
             c.drawCircle(cx, cy, r, p)

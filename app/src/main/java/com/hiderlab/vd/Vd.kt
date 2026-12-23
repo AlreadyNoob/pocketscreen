@@ -473,6 +473,15 @@ object Vd {
         writePresets(ctx, l)
     }
 
+    /** Moves a saved app one place earlier ([by] = -1) or later (+1) in Quick launch. */
+    /** Moves the preset at index [from] to index [to] (both positions in [presets]). */
+    fun movePresetTo(ctx: Context, from: Int, to: Int) {
+        val l = presets(ctx).toMutableList()
+        if (from !in l.indices || to !in l.indices || from == to) return
+        l.add(to, l.removeAt(from))
+        writePresets(ctx, l)
+    }
+
     fun removePreset(ctx: Context, pkg: String) { writePresets(ctx, presets(ctx).filter { it.first != pkg }) }
 
     /** Why launching [pkg] on a hidden display is risky (worded to follow "This is "), or null for an ordinary app. */

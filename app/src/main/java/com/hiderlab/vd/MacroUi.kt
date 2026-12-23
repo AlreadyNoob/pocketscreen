@@ -640,6 +640,7 @@ class MacroUi(
                         val p = cfg.pts[i]
                         p.fx = ((v.x + half - sv.left) / sv.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         p.fy = ((v.y + half - sv.top) / sv.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        if (p.kind != Macro.SWIPE) { p.ex = p.fx; p.ey = p.fy } // no swipe end of its own to keep
                         hole(v)
                         updateGhosts()
                         lines?.invalidate()
@@ -796,8 +797,10 @@ class MacroUi(
     }
 
     private fun deleteSelected() {
-        val i = if (selected in markers.indices) selected else markers.lastIndex
-        deleteAt(i)
+        if (selected in markers.indices) { deleteAt(selected); return }
+        if (locked() || markers.isEmpty()) return
+        val last = markers.lastIndex
+        confirm("Delete pointer ${last + 1}?", "No pointer is selected, so this removes the last one.", "Delete", "Cancel") { deleteAt(last) }
     }
 
     private fun deleteAt(i: Int) {
@@ -848,12 +851,16 @@ class MacroUi(
     private fun showDialog(content: View, wide: Boolean = false, onBack: (() -> Unit)? = null): Dialog {
         val d = Dialog(act)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        d.setContentView(content)
+        // The window is as tall as the screen and never changes size; only the card inside it does. A window that
+        // resizes along with its card flickers and jumps.
+        val holder = FrameLayout(act).apply { setPadding(0, dp(12), 0, dp(12)) }
+        holder.addView(content, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        d.setContentView(holder)
         val dm = act.resources.displayMetrics
         val w = minOf(dp(if (wide) 600 else 380), dm.widthPixels - 2 * dp(14))
         d.window?.let { win ->
             win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            win.setLayout(w, WindowManager.LayoutParams.WRAP_CONTENT)
+            win.setLayout(w, WindowManager.LayoutParams.MATCH_PARENT)
             win.setGravity(Gravity.CENTER)
             win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             win.setDimAmount(0.55f)
@@ -883,6 +890,12 @@ class MacroUi(
         setPadding(dp(20), dp(18), dp(20), dp(16))
         background = Ui.shape(surface, Ui.dpf(act, 24f), Ui.hair(), Ui.dp(act, 1))
     }
+
+    /** The middle of a menu: it scrolls when the screen is too short, and keeps its place while the menu redraws. */
+    private fun scrollBody(): ScrollView = ScrollView(act).apply { isVerticalScrollBarEnabled = false }
+
+    /** Takes what is left of the card's height, shrinking (and then scrolling) when the card would not fit. */
+    private fun bodyLp(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2, 1f).apply { topMargin = dp(14) }
 
     private fun lp(top: Int = 8): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
 
@@ -1020,6 +1033,7 @@ class MacroUi(
             updating = false
             cap.text = caption(get())
         }
+        field.setOnFocusChangeListener { _, has -> if (!has) show() }
         field.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -1071,6 +1085,13 @@ class MacroUi(
         val orig = cfg.pts.getOrNull(i) ?: return
         val d = orig.copy()
         val root = card()
+        root.isFocusableInTouchMode = true // so focus doesn't jump to a number box (and scroll to it) on a redraw
+        val headBox = FrameLayout(act)
+        val sc = scrollBody()
+        val footBox = FrameLayout(act)
+        root.addView(headBox, LinearLayout.LayoutParams(-1, -2))
+        root.addView(sc, bodyLp())
+        root.addView(footBox, lp(4))
         var dlg: Dialog? = null
         val lastIdx = cfg.pts.size - 1
         fun differs() = d.kind != orig.kind || d.wait != orig.wait || (d.kind != Macro.TAP && d.dur != orig.dur) ||
@@ -1082,7 +1103,7 @@ class MacroUi(
         }
         lateinit var render: () -> Unit
         render = {
-            root.removeAllViews()
+            root.requestFocus()
             val head = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             head.addView(tv("Pointer ${i + 1}", 19f, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
             fun small(g: Int, desc: String, on: Boolean, f: () -> Unit) {
@@ -1095,7 +1116,8 @@ class MacroUi(
             small(GlyphView.RIGHT, "Move later", i < lastIdx) { guard { movePoint(i, i + 1) } }
             small(GlyphView.COPY, "Duplicate", true) { guard { duplicateAt(i) } }
             small(GlyphView.TRASH, "Delete", true) { guard { deleteAt(i) } }
-            root.addView(head)
+            headBox.removeAllViews()
+            headBox.addView(head, FrameLayout.LayoutParams(-1, -2))
 
             val left = ArrayList<View>()
             val right = ArrayList<View>()
@@ -1155,8 +1177,10 @@ class MacroUi(
                 ),
                 smallPill("Default", isDefault) { d.wait = if (d.wait < 0) cfg.interval else Macro.NO_WAIT; render() },
             ))
-            root.addView(twoCol(left, right), lp(14))
-            root.addView(footer(
+            sc.removeAllViews()
+            sc.addView(twoCol(left, right))
+            footBox.removeAllViews()
+            footBox.addView(footer(
                 textButton("Cancel", false) { guard {} },
                 textButton("Save", true) {
                     if (d.kind == Macro.TAP) d.dur = 0L
@@ -1167,7 +1191,7 @@ class MacroUi(
                     restyle()
                     refresh()
                 },
-            ), lp(4))
+            ), FrameLayout.LayoutParams(-1, -2))
         }
         render()
         dlg = showDialog(root, wide = landscape(), onBack = { guard {} })
@@ -1179,31 +1203,35 @@ class MacroUi(
         if (locked()) { toast("Stop the macro first"); return }
         val root = card()
         var dlg: Dialog? = null
+        root.isFocusableInTouchMode = true
+        val sc = scrollBody()
         lateinit var render: () -> Unit
+        root.addView(tv("Macro settings", 19f, ink, true))
+        root.addView(tv(cur.name, 12f, dim))
+        val autoRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = Ui.shape(soft, Ui.dpf(act, 16f))
+        }
+        val autoText = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        autoText.addView(tv("Save automatically", 14f, ink, true))
+        autoText.addView(tv("Every change is saved as you make it.", 11.5f, dim))
+        autoRow.addView(autoText, LinearLayout.LayoutParams(0, -2, 1f))
+        val autoSwitch = SwitchView(act)
+        autoSwitch.set(autoOn(), false)
+        autoRow.addView(autoSwitch)
+        autoRow.setOnClickListener {
+            val on = !autoOn()
+            prefs.edit().putBoolean("autosave", on).apply()
+            autoSwitch.set(on)
+            refresh()
+        }
+        root.addView(autoRow, lp(12))
+        root.addView(sc, bodyLp())
+        root.addView(footer(textButton("Done", true) { dlg?.dismiss() }), lp(4))
         render = {
-            root.removeAllViews()
-            root.addView(tv("Macro settings", 19f, ink, true))
-            root.addView(tv(cur.name, 12f, dim))
-            val autoRow = LinearLayout(act).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = Ui.shape(soft, Ui.dpf(act, 16f))
-            }
-            val autoText = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-            autoText.addView(tv("Save automatically", 14f, ink, true))
-            autoText.addView(tv("Every change is saved as you make it.", 11.5f, dim))
-            autoRow.addView(autoText, LinearLayout.LayoutParams(0, -2, 1f))
-            val autoSwitch = SwitchView(act)
-            autoSwitch.set(autoOn(), false)
-            autoRow.addView(autoSwitch)
-            autoRow.setOnClickListener {
-                val on = !autoOn()
-                prefs.edit().putBoolean("autosave", on).apply()
-                autoSwitch.set(on)
-                refresh()
-            }
-            root.addView(autoRow, lp(12))
+            root.requestFocus()
             val left = ArrayList<View>()
             val right = ArrayList<View>()
             val mode = when (cfg.loops) { 1 -> 0; 0 -> 1; else -> 2 }
@@ -1227,8 +1255,8 @@ class MacroUi(
                 { cfg.countdown.toLong() }, { cfg.countdown = it.toInt() }, 0L, 600L, "s",
                 { 1L }, { v -> if (v == 0L) "Starts right away" else "$v s" },
             )))
-            root.addView(twoCol(left, right), lp(14))
-            root.addView(footer(textButton("Done", true) { dlg?.dismiss() }), lp(4))
+            sc.removeAllViews()
+            sc.addView(twoCol(left, right))
         }
         render()
         dlg = showDialog(root, wide = landscape())

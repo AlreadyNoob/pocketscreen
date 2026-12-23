@@ -155,7 +155,8 @@ class MainActivity : Activity() {
         // quick launch
         presetsHeader = LinearLayout(this)
         presetsHeader.orientation = LinearLayout.VERTICAL
-        addSection(presetsHeader, "Quick launch", null)
+        presetsCount = Ui.pill(this, "0", Ui.MUTED, Ui.SURFACE2, 11f)
+        addSection(presetsHeader, "Quick launch", presetsCount, "quick")
         Ui.add(root, presetsHeader)
         presetsBox = LinearLayout(this)
         presetsBox.orientation = LinearLayout.VERTICAL
@@ -163,10 +164,11 @@ class MainActivity : Activity() {
 
         // running apps and the displays they use, in one list
         runningCount = Ui.pill(this, "0", Ui.MUTED, Ui.SURFACE2, 11f)
-        addSection(root, "Running now", runningCount)
+        runningHeader = addSection(root, "Running now", runningCount, "running")
         tasksBox = LinearLayout(this)
         tasksBox.orientation = LinearLayout.VERTICAL
         Ui.add(root, tasksBox, top = 8)
+        tasksBox.visibility = if (AppSettings.folded(this, "running")) View.GONE else View.VISIBLE
 
         // Load the app list and icons in the background now, so the picker opens instantly later.
         Apps.load(applicationContext)
@@ -196,14 +198,35 @@ class MainActivity : Activity() {
     }
 
     private lateinit var runningCount: TextView
+    private lateinit var presetsCount: TextView
+    private val chevrons = HashMap<String, IconView>()
+    private lateinit var runningHeader: View
 
-    private fun addSection(parent: LinearLayout, title: String, trailing: View?) {
+    /** A list heading. Tapping it folds the list away or brings it back ([key] is "quick" or "running"). */
+    private fun addSection(parent: LinearLayout, title: String, trailing: View?, key: String): View {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         row.addView(Ui.sectionLabel(this, title), LinearLayout.LayoutParams(0, -2, 1f))
         if (trailing != null) row.addView(trailing)
-        Ui.add(parent, row, top = 30)
+        val chev = IconView(this, IconView.CHEVRON, 28, false)
+        chev.tint = Ui.MUTED
+        chev.rotation = if (AppSettings.folded(this, key)) 0f else 90f
+        row.addView(chev, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(4) })
+        row.isClickable = true
+        row.contentDescription = "$title, tap to fold or unfold"
+        row.background = Ui.withRipple(null, Ui.dpf(this, 12f))
+        row.setPadding(dp(0), dp(6), dp(0), dp(6))
+        row.setOnClickListener { toggleFold(key) }
+        chevrons[key] = chev
+        return Ui.add(parent, row, top = 24)
+    }
+
+    private fun toggleFold(key: String) {
+        val folded = !AppSettings.folded(this, key)
+        AppSettings.setFolded(this, key, folded)
+        chevrons[key]?.animate()?.rotation(if (folded) 0f else 90f)?.setDuration(160)?.start()
+        if (key == "quick") renderPresets() else tasksBox.visibility = if (folded) View.GONE else View.VISIBLE
     }
 
     override fun onResume() {
@@ -350,21 +373,6 @@ class MainActivity : Activity() {
         return t
     }
 
-    /** A row of small grey pills, for an app's or display's settings. */
-    private fun pillRow(vararg labels: String): LinearLayout {
-        val r = LinearLayout(this)
-        r.orientation = LinearLayout.HORIZONTAL
-        for (l in labels) {
-            val p = Ui.pill(this, l, Ui.MUTED, Ui.SURFACE2, 11f)
-            p.isSingleLine = true
-            p.setPadding(dp(8), dp(3), dp(8), dp(3))
-            val lp = LinearLayout.LayoutParams(-2, -2)
-            if (r.childCount > 0) lp.leftMargin = dp(5)
-            r.addView(p, lp)
-        }
-        return r
-    }
-
     /** Small grey package name shown under an app's name. */
     private fun pkgText(pkg: String): TextView {
         val t = Ui.text(this, pkg, 11.5f, Ui.MUTED)
@@ -408,41 +416,170 @@ class MainActivity : Activity() {
         val list = Vd.presets(this)
         val show = list.isNotEmpty() && Vd.service != null
         presetsHeader.visibility = if (show) View.VISIBLE else View.GONE
-        presetsBox.visibility = if (show) View.VISIBLE else View.GONE
+        presetsBox.visibility = if (show && !AppSettings.folded(this, "quick")) View.VISIBLE else View.GONE
+        presetsCount.text = list.size.toString()
+        // With Quick launch folded, "Running now" sits right under it instead of a whole section away.
+        (runningHeader.layoutParams as? LinearLayout.LayoutParams)?.let {
+            val gap = if (show && AppSettings.folded(this, "quick")) 0 else 24
+            if (it.topMargin != dp(gap)) { it.topMargin = dp(gap); runningHeader.layoutParams = it }
+        }
         if (!show) return
-        val rows = ArrayList<View>()
-        for ((pkg, landscape) in list) {
-            val row = listRow()
-            row.setOnClickListener { confirmLaunch(pkg, landscape) { launchApp(pkg, landscape) } } // one tap (or one tap and a confirmation, if turned on)
-            row.addView(appIcon(pkg), LinearLayout.LayoutParams(dp(46), dp(46)))
-
+        val st = TileStyle(this)
+        val grid = CardGrid(this, 1, dp(8))
+        val reorder = GridReorder(grid) { from, to -> Vd.movePresetTo(this, from, to); renderPresets() }
+        for (entry in list) {
+            val (pkg, landscape) = entry
             val cfg = Vd.appCfg(this, pkg)
             val sz = Vd.sizeFor(this, landscape, cfg)
-            val col = LinearLayout(this)
-            col.orientation = LinearLayout.VERTICAL
-            val name = Ui.text(this, Apps.label(this, pkg), 16f, Ui.TEXT, bold = true)
-            name.isSingleLine = true
-            name.ellipsize = TextUtils.TruncateAt.END
-            col.addView(name)
-            col.addView(pkgText(pkg))
-            Ui.add(col, pillRow(if (landscape) "Landscape" else "Portrait", "${sz.first}×${sz.second}"), top = 6)
-            Ui.add(col, pillRow("${sz.third} DPI", hzText(AppSettings.effectiveRefreshRate(this, pkg))), top = 4)
-            val cp = LinearLayout.LayoutParams(0, -2, 1f)
-            cp.leftMargin = dp(14)
-            row.addView(col, cp)
-
-            val more = IconView(this, IconView.MORE)
+            val hz = AppSettings.effectiveRefreshRate(this, pkg)
+            // One line: resolution, DPI, and the refresh rate unless it is Auto.
+            val pills = OneLineRow(this, dp(4), st.pillSp, 7f, fill = false)
+            pills.addView(tilePill(st, "${sz.first}×${sz.second}"))
+            pills.addView(tilePill(st, "${sz.third} DPI"))
+            if (hz > 0) pills.addView(tilePill(st, "$hz Hz"))
+            val more = IconView(this, IconView.MORE, st.btnDp)
             more.tint = Ui.MUTED
             more.setOnClickListener {
-                Ui.menu(this, more, listOf(
-                    Ui.MenuItem("App Settings") { showAppSettings(pkg, landscape) },
-                    Ui.MenuItem("Remove", danger = true) { Vd.removePreset(this, pkg); renderPresets() }
-                ))
+                val items = ArrayList<Ui.MenuItem>()
+                items.add(Ui.MenuItem("App Settings") { showAppSettings(pkg, landscape) })
+                items.add(Ui.MenuItem("Remove", danger = true) { Vd.removePreset(this, pkg); renderPresets() })
+                Ui.menu(this, more, items)
             }
-            row.addView(more)
-            rows.add(row)
+
+            val card = DragCard(this)
+            card.reorder = reorder
+            // One row per app: icon, then the name over its pills, then the ⋮ button.
+            card.orientation = LinearLayout.HORIZONTAL
+            card.gravity = Gravity.CENTER_VERTICAL
+            card.setPadding(st.pad, st.pad, st.pad, st.pad)
+            card.clipChildren = false // the ⋮ button's highlight reaches into the card's padding
+            card.clipToPadding = false
+            card.addView(appIcon(pkg), LinearLayout.LayoutParams(st.icon, st.icon))
+            val info = LinearLayout(this)
+            info.orientation = LinearLayout.VERTICAL
+            info.clipChildren = false
+            val n = Ui.text(this, Apps.label(this, pkg), st.nameSp, Ui.TEXT, bold = true)
+            n.isSingleLine = true
+            n.ellipsize = TextUtils.TruncateAt.END
+            // The orientation badge leads the name, as big as its text.
+            val title = LinearLayout(this)
+            title.orientation = LinearLayout.HORIZONTAL
+            title.gravity = Gravity.CENTER_VERTICAL
+            title.clipChildren = false
+            // (the badge view has 2dp of empty space all round its circle, hence the extra size and the negative margin)
+            val badge = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics).toInt() + dp(4)
+            title.addView(OrientBadge(this, landscape, 0), LinearLayout.LayoutParams(badge, badge).also { it.leftMargin = -dp(2) })
+            title.addView(n, LinearLayout.LayoutParams(0, -2, 1f).also { it.leftMargin = dp(3) })
+            info.addView(title, LinearLayout.LayoutParams(-1, -2))
+            val pk = Ui.text(this, pkg, st.pkgSp, Ui.MUTED)
+            pk.isSingleLine = true
+            pk.ellipsize = TextUtils.TruncateAt.MIDDLE
+            info.addView(pk, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(1) })
+            info.addView(pills, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
+            card.addView(info, LinearLayout.LayoutParams(0, -2, 1f).also { it.leftMargin = dp(12) })
+            card.addView(more, LinearLayout.LayoutParams(st.btn, st.btn).also { it.rightMargin = -dp(9) })
+            card.isClickable = true
+            card.background = Ui.surface(this, 20, clickable = true)
+            Ui.pressable(card, 0.97f)
+            card.setOnClickListener { confirmLaunch(pkg, landscape) { launchApp(pkg, landscape) } } // one tap (or one tap and a confirmation, if turned on)
+            grid.addView(card)
         }
-        Ui.group(presetsBox, rows)
+        presetsBox.addView(grid, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** A small pill for a card. [compact] pills have less padding, for the one-line rows. */
+    private fun tilePill(st: TileStyle, label: String, fg: Int = Ui.MUTED, bg: Int = Ui.SURFACE2, compact: Boolean = false): TextView {
+        val p = Ui.pill(this, label, fg, bg, st.pillSp)
+        p.isSingleLine = true
+        p.ellipsize = TextUtils.TruncateAt.END
+        p.gravity = Gravity.CENTER
+        val h = if (compact) dp(5) else st.pillH
+        p.setPadding(h, st.pillV, h, st.pillV)
+        return p
+    }
+
+    /**
+     * A running app (or an empty display) as a wide card with a side strip. The strip holds the icon and, under it, the
+     * orientation ([landscape], if known). Beside the strip: the name with the package name under it, the mute button
+     * ([muteBtn], if any) and ⋮, then the display's details on one line and the live [live] pills. The whole card is
+     * a button.
+     */
+    private fun runningTile(st: TileStyle, icon: View, name: String, pkg: String?, details: View, landscape: Boolean?, live: List<View>, muteBtn: View?, more: View, note: String?): LinearLayout {
+        val t = LinearLayout(this)
+        t.orientation = LinearLayout.HORIZONTAL
+        t.clipChildren = false
+
+        // The side strip, inset by the card's 1 dp outline and rounded to match the card's corners.
+        val r = Ui.dpf(this, 19f)
+        val stripBg = android.graphics.drawable.GradientDrawable()
+        stripBg.setColor(Ui.SURFACE2)
+        stripBg.cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+        val rail = LinearLayout(this)
+        rail.orientation = LinearLayout.VERTICAL
+        rail.gravity = Gravity.CENTER_HORIZONTAL
+        rail.setPadding(0, st.pad, 0, st.pad)
+        rail.background = stripBg
+        rail.addView(icon, LinearLayout.LayoutParams(st.icon, st.icon))
+        if (landscape != null) {
+            val o = LinearLayout(this)
+            o.orientation = LinearLayout.VERTICAL
+            o.gravity = Gravity.CENTER_HORIZONTAL
+            o.addView(OrientBadge(this, landscape, Ui.SURFACE2), LinearLayout.LayoutParams(st.badge, st.badge))
+            o.addView(Ui.text(this, if (landscape) "Landscape" else "Portrait", 10f, Ui.ACCENT, bold = true), LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(3) })
+            rail.addView(o, LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(10) })
+        }
+        // A card is as tall as its body (a strip that fills the height doesn't count), so the body must be at least
+        // as tall as the strip needs.
+        rail.measure(View.MeasureSpec.makeMeasureSpec(st.rail, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val railH = rail.measuredHeight + dp(2)
+        t.addView(rail, LinearLayout.LayoutParams(st.rail, -1).also { it.setMargins(dp(1), dp(1), 0, dp(1)) })
+
+        val body = LinearLayout(this)
+        body.orientation = LinearLayout.VERTICAL
+        body.setPadding(st.pad, st.pad, st.pad, st.pad)
+        body.clipChildren = false // the buttons' press highlights reach into the padding
+        body.clipToPadding = false
+        body.minimumHeight = railH
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.clipChildren = false
+        val names = LinearLayout(this)
+        names.orientation = LinearLayout.VERTICAL
+        val n = Ui.text(this, name, st.nameSp, Ui.TEXT, bold = true)
+        n.isSingleLine = true
+        n.ellipsize = TextUtils.TruncateAt.END
+        names.addView(n, LinearLayout.LayoutParams(-1, -2))
+        if (pkg != null) {
+            val p = Ui.text(this, pkg, st.pkgSp, Ui.MUTED)
+            p.isSingleLine = true
+            p.ellipsize = TextUtils.TruncateAt.MIDDLE
+            names.addView(p, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(1) })
+        }
+        head.addView(names, LinearLayout.LayoutParams(0, -2, 1f).also { it.topMargin = dp(2) })
+        if (muteBtn != null) head.addView(muteBtn, LinearLayout.LayoutParams(st.btn, st.btn))
+        head.addView(more, LinearLayout.LayoutParams(st.btn, st.btn).also { it.rightMargin = -dp(9) })
+        body.addView(head, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = -dp(2) })
+
+        body.addView(details, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
+        if (live.isNotEmpty()) {
+            val w = WrapRow(this, dp(4), dp(4), centered = false)
+            for (p in live) w.addView(p)
+            body.addView(w, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
+        }
+        if (note != null) body.addView(Ui.text(this, note, st.pkgSp, Ui.MUTED), LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
+        t.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+
+        t.isClickable = true
+        t.background = Ui.surface(this, 20, clickable = true)
+        Ui.pressable(t, 0.97f)
+        return t
+    }
+
+    /** Adds [tiles] to [parent] one under the other, with [top] dp of space above the first. */
+    private fun stack(parent: LinearLayout, tiles: List<View>, top: Int = 0) {
+        val gap = dp(6)
+        for ((i, t) in tiles.withIndex()) parent.addView(t, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = if (i == 0) dp(top) else gap })
     }
 
     private data class Row(val display: Vd.Disp, val taskId: Int, val pkg: String)
@@ -706,7 +843,9 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         hidingPkgs.entries.removeAll { now - it.value > 5000L }
         hidingDisplays.entries.removeAll { now - it.value > 5000L }
+        val order = Vd.presets(this).map { it.first }
         val list = allRows.filter { it.pkg !in hidingPkgs && it.display.id !in hidingDisplays }
+            .sortedBy { r -> order.indexOf(r.pkg).let { if (it < 0) Int.MAX_VALUE else it } } // the Quick launch order, then the rest
         val disp = allDisp.filter { it.id !in hidingDisplays }
         tasksBox.removeAllViews()
         statPills.clear()
@@ -717,66 +856,40 @@ class MainActivity : Activity() {
             tasksBox.addView(emptyNote("Nothing is running. A hidden display is created when you launch an app."))
             return
         }
-        // The display's settings as grey pills, like the Quick launch rows, plus which display it is.
-        fun detailLines(d: Vd.Disp, col: LinearLayout) {
-            Ui.add(col, pillRow(if (d.landscape) "Landscape" else "Portrait", "${d.w}×${d.h}"), top = 6)
-            Ui.add(col, pillRow(*listOfNotNull(if (d.dpi > 0) "${d.dpi} DPI" else null, hzText(d.fps)).toTypedArray()), top = 4)
-            Ui.add(col, pillRow("Display #${d.id}"), top = 4)
+        val st = TileStyle(this)
+        // The display's settings as grey pills on one line (the refresh rate only when it isn't Auto).
+        fun detailRow(d: Vd.Disp): View {
+            val r = OneLineRow(this, dp(4), st.pillSp, 7f, fill = false)
+            r.addView(tilePill(st, "${d.w}×${d.h}"))
+            if (d.dpi > 0) r.addView(tilePill(st, "${d.dpi} DPI"))
+            if (d.fps > 0) r.addView(tilePill(st, "${d.fps} Hz"))
+            return r
         }
 
-        val rows = ArrayList<View>()
-        for (c in crashes) if (list.none { it.pkg == c.pkg }) rows.add(crashRow(c))
-        for (a in stops) if (list.none { it.pkg == a.pkg }) rows.add(autoStopRow(a))
-        for (r in list) {
-            val outer = LinearLayout(this)
-            outer.orientation = LinearLayout.VERTICAL
-            outer.isClickable = true
-            outer.setOnClickListener { openViewer(r.display.id) }
-            val row = listRow()
-            row.addView(appIcon(r.pkg), LinearLayout.LayoutParams(dp(46), dp(46)))
+        // Crashes and auto-stops stay full-width rows above the tiles.
+        val notes = ArrayList<View>()
+        for (c in crashes) if (list.none { it.pkg == c.pkg }) notes.add(crashRow(c))
+        for (a in stops) if (list.none { it.pkg == a.pkg }) notes.add(autoStopRow(a))
+        if (notes.isNotEmpty()) Ui.group(tasksBox, notes)
 
-            val col = LinearLayout(this)
-            col.orientation = LinearLayout.VERTICAL
-            val name = Ui.text(this, Apps.label(this, r.pkg), 16f, Ui.TEXT, bold = true)
-            name.isSingleLine = true
-            name.ellipsize = TextUtils.TruncateAt.END
-            val nameRow = LinearLayout(this)
-            nameRow.orientation = LinearLayout.HORIZONTAL
-            nameRow.gravity = Gravity.CENTER_VERTICAL
-            val liveLp = LinearLayout.LayoutParams(dp(8), dp(8))
-            liveLp.rightMargin = dp(8)
-            nameRow.addView(Ui.dot(this, Ui.OK, 8), liveLp)
-            nameRow.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
-            col.addView(nameRow)
-            col.addView(pkgText(r.pkg))
-            detailLines(r.display, col)
+        val tiles = ArrayList<View>()
+        for (r in list) {
             val muted = Vd.isMuted(this, r.pkg)
-            val pills = LinearLayout(this)
-            pills.orientation = LinearLayout.HORIZONTAL
-            fun addPill(label: String, fg: Int, bg: Int): TextView {
-                val p = Ui.pill(this, label, fg, bg, 11f)
-                p.isSingleLine = true
-                p.setPadding(dp(8), dp(3), dp(8), dp(3))
-                val lp = LinearLayout.LayoutParams(-2, -2)
-                if (pills.childCount > 0) lp.leftMargin = dp(5)
-                pills.addView(p, lp)
-                return p
-            }
-            Vd.sessionText(this, r.pkg)?.let { addPill("Running $it", Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT) }
-            Vd.remainingText(this, r.pkg)?.let { addPill(it, Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT) }
-            if (AppSettings.freezeWhenOff(this, r.pkg)) addPill("Pauses when screen is off", Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+            val pills = ArrayList<View>() // the green, live ones
+            Vd.sessionText(this, r.pkg)?.let { pills.add(tilePill(st, "Running $it", Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)) }
+            Vd.remainingText(this, r.pkg)?.let { pills.add(tilePill(st, it, Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)) }
+            if (AppSettings.freezeWhenOff(this, r.pkg)) pills.add(tilePill(st, "Pauses when screen is off", Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT))
             if (showStats) {
                 // Both pills are there from the start (with a dash) and are filled in place every second.
-                val mem = addPill(memText(stats[r.pkg]), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
-                val cpu = addPill(cpuText(stats[r.pkg]), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+                val mem = tilePill(st, memText(stats[r.pkg]), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+                val cpu = tilePill(st, cpuText(stats[r.pkg]), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+                pills.add(mem)
+                pills.add(cpu)
                 statPills.add(StatPill(r.pkg, mem, cpu))
             }
-            val cp = LinearLayout.LayoutParams(0, -2, 1f)
-            cp.leftMargin = dp(14)
-            row.addView(col, cp)
 
             val shared = list.count { it.display.id == r.display.id } > 1
-            val more = IconView(this, IconView.MORE)
+            val more = IconView(this, IconView.MORE, st.btnDp)
             more.tint = Ui.MUTED
             more.setOnClickListener {
                 Ui.menu(this, more, listOf(
@@ -784,8 +897,7 @@ class MainActivity : Activity() {
                     Ui.MenuItem("Stop App", danger = true) { if (AppSettings.confirmStop(this@MainActivity)) confirmStopApp(r.pkg) else stopAppNow(r.pkg) }
                 ) + (if (shared) listOf(Ui.MenuItem("Move to its own display") { moveToOwnDisplay(r) }) else emptyList()))
             }
-            val muteBtn = IconView(this, if (muted) IconView.MUTED else IconView.VOLUME, 40)
-            muteBtn.background = Ui.withRipple(Ui.shape(Ui.SURFACE, Ui.dpf(this, 20f), Ui.hair(), dp(1)), Ui.dpf(this, 20f))
+            val muteBtn = IconView(this, if (muted) IconView.MUTED else IconView.VOLUME, st.btnDp)
             muteBtn.tint = if (muted) Ui.MUTED else Ui.ACCENT
             muteBtn.contentDescription = if (muted) "Unmute sound" else "Mute sound"
             muteBtn.setOnClickListener {
@@ -795,38 +907,14 @@ class MainActivity : Activity() {
                     runOnUiThread { refreshTasks() }
                 }
             }
-            row.addView(muteBtn, LinearLayout.LayoutParams(-2, -2).also { it.rightMargin = dp(4) })
-            row.addView(more)
-            outer.addView(row)
-            val limits = Vd.limitsText(this, r.pkg)
-            if (pills.childCount > 0 || limits != null) {
-                row.setPadding(dp(16), dp(14), dp(4), dp(10))
-                if (pills.childCount > 0) {
-                    pills.setPadding(dp(16), 0, dp(12), if (limits != null) dp(8) else dp(14))
-                    outer.addView(pills, LinearLayout.LayoutParams(-1, -2))
-                }
-                if (limits != null) {
-                    val lt = Ui.text(this, limits, 12f, Ui.MUTED)
-                    lt.setPadding(dp(16), 0, dp(12), dp(14))
-                    outer.addView(lt, LinearLayout.LayoutParams(-1, -2))
-                }
-            }
-            rows.add(outer)
+            val t = runningTile(st, appIcon(r.pkg), Apps.label(this, r.pkg), r.pkg, detailRow(r.display), r.display.landscape, pills, muteBtn, more, note = Vd.limitsText(this, r.pkg))
+            t.setOnClickListener { openViewer(r.display.id) }
+            tiles.add(t)
         }
 
         // Displays with no app on them
         for (d in empty) {
-            val row = listRow()
-            row.setOnClickListener { openViewer(d.id) }
-            row.addView(PhoneIcon(this, d.landscape, Ui.MUTED), LinearLayout.LayoutParams(dp(46), dp(46)))
-            val col = LinearLayout(this)
-            col.orientation = LinearLayout.VERTICAL
-            col.addView(Ui.text(this, "Empty display", 16f, Ui.TEXT, bold = true))
-            detailLines(d, col)
-            val cp = LinearLayout.LayoutParams(0, -2, 1f)
-            cp.leftMargin = dp(14)
-            row.addView(col, cp)
-            val more = IconView(this, IconView.MORE)
+            val more = IconView(this, IconView.MORE, st.btnDp)
             more.tint = Ui.MUTED
             more.setOnClickListener {
                 Ui.menu(this, more, listOf(
@@ -837,10 +925,11 @@ class MainActivity : Activity() {
                     }
                 ))
             }
-            row.addView(more)
-            rows.add(row)
+            val t = runningTile(st, PhoneIcon(this, d.landscape, Ui.MUTED), "Empty display", null, detailRow(d), null, listOf(tilePill(st, "Display #${d.id}")), null, more, note = null)
+            t.setOnClickListener { openViewer(d.id) }
+            tiles.add(t)
         }
-        Ui.group(tasksBox, rows)
+        stack(tasksBox, tiles, top = if (notes.isNotEmpty()) 8 else 0)
     }
 
     // ---------------------------------------------------------------- launching
@@ -1432,7 +1521,6 @@ class MainActivity : Activity() {
     }
 
     /** 0 means Auto (the phone's own rate). */
-    private fun hzText(hz: Int): String = if (hz > 0) "$hz Hz" else "Auto"
 
     private fun hzLabel(v: Int, defaultValue: Int?): String = when {
         v < 0 -> "Default (${hzLabel(defaultValue ?: 0, null)})"
@@ -1726,7 +1814,7 @@ class MainActivity : Activity() {
             section("Viewer", listOf(
                 settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
                 settingsToggle("Touch input", "Off makes the viewer view-only: touches on the display are ignored. The keyboard still works.", AppSettings.touchInput(this, pkg)) { AppSettings.setTouchInput(this, pkg, it) },
-                settingsToggle("Show FPS", "Shows how many frames per second this app is drawing: as a pill at the top of the viewer, or as a small counter you can drag anywhere in full screen. The counter also shows memory and CPU when Show memory and CPU is on.", AppSettings.showFps(this, pkg)) { AppSettings.setShowFps(this, pkg, it) },
+                settingsToggle("Show FPS", "This app's frames per second: a pill in the viewer, or a draggable counter in full screen. Adds memory and CPU when that is on.", AppSettings.showFps(this, pkg)) { AppSettings.setShowFps(this, pkg, it) },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",
                     AppSettings.appSuppressKeyboard(this, pkg), AppSettings.suppressKeyboard(this)) { AppSettings.setAppSuppressKeyboard(this, pkg, it) },
                 settingsTri("Back gesture controls the app", "Back inside the viewer goes back inside the app.",
@@ -1779,7 +1867,7 @@ class MainActivity : Activity() {
                 settingsLimit("Stop app at time", Limit.CLOCK, AppSettings.autoStopAt(this), null) { AppSettings.setAutoStopAt(this, it); Vd.refreshDeadlines(applicationContext); refreshTasks() }
             ), "Used by apps with no setting of their own. Set one per app from its ⋮ menu. Stopping closes the app and removes its display. Low battery only applies when not charging. Overheating uses the battery temperature and applies even while charging.")
             section("Behavior", listOf(
-                settingsToggle("Show memory and CPU", "On each running app. Turn off for faster refreshing.", AppSettings.showStats(this)) {
+                settingsToggle("Show memory and CPU", "On each running app, and next to the FPS counter in full screen. Turn off to stop measuring them.", AppSettings.showStats(this)) {
                     AppSettings.setShowStats(this, it)
                     // Shown or removed right away, not after the next refresh.
                     if (it) startStats() else { stopStats(); statsCache = emptyMap() }
