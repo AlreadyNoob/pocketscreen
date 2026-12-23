@@ -403,157 +403,143 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     /**
      * "Show taps": a small circle under each finger on the display, and a ring that fades where it lifted. Never takes a touch
-     * itself. On Android 13 and up each circle is its own small layer on top of the picture, drawn once: the phone's
-     * compositor only moves it, so the app draws nothing at all while a finger moves. Older Android moves small views.
+     * itself. On Android 13 and up all of them are drawn into one half-size layer on top of the picture, at most once per screen
+     * refresh: a layer per circle made the phone combine about twenty layers with ten fingers down. Older Android moves views.
      */
     private inner class TapDots : FrameLayout(this@ViewerActivity) {
         private val radius = Ui.dpf(this@ViewerActivity, 16f)
         private val stroke = Ui.dpf(this@ViewerActivity, 2f)
 
-        // ---- as layers ----
+        // ---- as one layer ----
 
-        private inner class Layer(val sc: SurfaceControl, val surface: Surface) { var x = 0f; var y = 0f; var lifted = 0L }
+        private inner class Ring(val x: Float, val y: Float, val lifted: Long)
 
         private var parentLayer: SurfaceControl? = null
-        private var dot = 0 // a circle's size, in the picture's own pixels
+        private var layer: SurfaceControl? = null
+        private var paper: Surface? = null
         private var tx: SurfaceControl.Transaction? = null
-        private val freeL = ArrayList<Layer>()
-        private val downL = HashMap<Int, Layer>()
-        private val ringL = ArrayList<Layer>()
-        private val fading = ArrayList<Layer>()
-        private var nextL = 0
-        private var ticking = false
+        private var bw = 0 // the layer's own size: half the picture's size on screen, stretched back over the picture
+        private var bh = 0
+        private var sx = 1f
+        private var sy = 1f
+        private var shown = false
+        private var queued = false
+        private val downL = HashMap<Int, android.graphics.PointF>()
+        private val fading = ArrayList<Ring>()
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val frame = android.view.Choreographer.FrameCallback { draw() }
 
-        private fun make(parent: SurfaceControl, ring: Boolean, line: Float): Layer {
-            val sc = SurfaceControl.Builder().setName("PocketScreen tap").setParent(parent).setBufferSize(dot, dot)
-                .setFormat(android.graphics.PixelFormat.TRANSLUCENT).build()
-            val surface = Surface(sc)
-            val c = surface.lockCanvas(null)
-            c.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            if (ring) {
-                paint.style = android.graphics.Paint.Style.STROKE
-                paint.strokeWidth = line
-                paint.color = android.graphics.Color.WHITE
-                c.drawCircle(dot / 2f, dot / 2f, (dot - line) / 2f, paint)
-            } else {
-                paint.color = android.graphics.Color.argb(80, 255, 255, 255)
-                c.drawCircle(dot / 2f, dot / 2f, dot / 2f, paint)
-            }
-            surface.unlockCanvasAndPost(c)
-            tx!!.setLayer(sc, 10).setVisibility(sc, false)
-            return Layer(sc, surface)
-        }
-
-        /** Makes the layers if they aren't there, or the picture they sit on has changed. False if that can't be done. */
+        /** Makes the layer if it isn't there, or the picture it sits on has changed. False if that can't be done. */
         private fun ready(v: View): Boolean {
             val parent = sv.surfaceControl ?: return false
-            if (!parent.isValid || v.width <= 0) return false
-            val scale = pw.toFloat() / v.width
-            val size = Math.round(radius * 2 * scale).coerceAtLeast(4)
-            if (parent === parentLayer && size == dot) return true
+            if (!parent.isValid || v.width <= 0 || v.height <= 0) return false
+            val w = (v.width / 2).coerceAtLeast(1)
+            val h = (v.height / 2).coerceAtLeast(1)
+            val kx = pw.toFloat() / w
+            val ky = ph.toFloat() / h
+            if (parent === parentLayer && w == bw && h == bh && kx == sx && ky == sy) return true
             drop()
             return try {
-                if (tx == null) tx = SurfaceControl.Transaction()
-                dot = size
+                val sc = SurfaceControl.Builder().setName("PocketScreen taps").setParent(parent).setBufferSize(w, h)
+                    .setFormat(android.graphics.PixelFormat.TRANSLUCENT).build()
+                layer = sc
+                paper = Surface(sc)
                 parentLayer = parent
-                for (i in 0 until 10) {
-                    freeL.add(make(parent, false, 0f))
-                    ringL.add(make(parent, true, stroke * scale))
-                }
-                tx?.apply()
+                bw = w
+                bh = h
+                sx = kx
+                sy = ky
+                val t = tx ?: SurfaceControl.Transaction().also { tx = it }
+                t.setLayer(sc, 10).setScale(sc, kx, ky).setVisibility(sc, false).apply()
                 true
-            } catch (t: Throwable) {
-                Debug.write("viewer: tap circles can't be layers: $t")
+            } catch (err: Throwable) {
+                Debug.write("viewer: tap circles can't be a layer: $err")
                 drop()
                 false
             }
         }
 
-        private fun place(l: Layer, x: Float, y: Float, scale: Float = 1f) {
-            tx?.setPosition(l.sc, x - dot * scale / 2f, y - dot * scale / 2f)
+        /** Asks for one redraw at the next screen refresh, however many touch events arrive before it. */
+        private fun redraw() {
+            if (queued) return
+            queued = true
+            android.view.Choreographer.getInstance().postFrameCallback(frame)
         }
 
-        private fun letGoL(l: Layer) {
-            tx?.setVisibility(l.sc, false)
-            freeL.add(l)
-            val r = ringL[nextL]
-            nextL = (nextL + 1) % ringL.size
-            r.x = l.x
-            r.y = l.y
-            r.lifted = android.os.SystemClock.uptimeMillis()
-            tx?.setScale(r.sc, 1f, 1f)
-            tx?.setAlpha(r.sc, 0.8f)
-            place(r, r.x, r.y)
-            tx?.setVisibility(r.sc, true)
-            if (r !in fading) fading.add(r)
-            if (!ticking) { ticking = true; android.view.Choreographer.getInstance().postFrameCallback(tick) }
-        }
-
-        // The rings grow and fade, again by moving their layers only.
-        private val tick = object : android.view.Choreographer.FrameCallback {
-            override fun doFrame(frameTimeNanos: Long) {
-                val now = android.os.SystemClock.uptimeMillis()
-                val it = fading.iterator()
-                while (it.hasNext()) {
-                    val r = it.next()
-                    val k = (now - r.lifted) / 250f
-                    if (k >= 1f) { tx?.setVisibility(r.sc, false); it.remove(); continue }
-                    val grow = 1f + 0.75f * k
-                    tx?.setScale(r.sc, grow, grow)
-                    tx?.setAlpha(r.sc, 0.8f * (1f - k))
-                    place(r, r.x, r.y, grow)
+        private fun draw() {
+            queued = false
+            val sc = layer ?: return
+            val surface = paper ?: return
+            val t = tx ?: return
+            val now = android.os.SystemClock.uptimeMillis()
+            fading.removeAll { now - it.lifted >= 250 }
+            try {
+                val c = surface.lockCanvas(null)
+                try {
+                    c.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                    val r = radius / 2f // the layer is half the screen's size
+                    paint.style = android.graphics.Paint.Style.FILL
+                    paint.color = android.graphics.Color.argb(80, 255, 255, 255)
+                    for (p in downL.values) c.drawCircle(p.x, p.y, r, paint)
+                    paint.style = android.graphics.Paint.Style.STROKE
+                    for (ring in fading) {
+                        val k = (now - ring.lifted) / 250f
+                        val grow = 1f + 0.75f * k
+                        paint.strokeWidth = stroke / 2f * grow
+                        paint.color = android.graphics.Color.argb((204 * (1f - k)).toInt().coerceIn(0, 255), 255, 255, 255)
+                        c.drawCircle(ring.x, ring.y, (r - stroke / 4f) * grow, paint)
+                    }
+                } finally {
+                    surface.unlockCanvasAndPost(c)
                 }
-                tx?.apply()
-                ticking = fading.isNotEmpty()
-                if (ticking) android.view.Choreographer.getInstance().postFrameCallback(this)
+                // Hidden while there is nothing on it, so it costs nothing then.
+                val show = downL.isNotEmpty() || fading.isNotEmpty()
+                if (show != shown) {
+                    shown = show
+                    t.setVisibility(sc, show).apply()
+                }
+            } catch (err: Throwable) {
+                Debug.write("viewer: tap circles can't be drawn: $err")
+                drop()
+                return
             }
+            if (fading.isNotEmpty()) redraw()
+        }
+
+        private fun ringAt(p: android.graphics.PointF) {
+            if (fading.size >= 10) fading.removeAt(0)
+            fading.add(Ring(p.x, p.y, android.os.SystemClock.uptimeMillis()))
         }
 
         private fun trackLayers(e: MotionEvent, v: View) {
-            val sx = pw.toFloat() / v.width
-            val sy = ph.toFloat() / v.height
+            val kx = bw.toFloat() / v.width
+            val ky = bh.toFloat() / v.height
             val i = e.actionIndex
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    val id = e.getPointerId(i)
-                    val l = downL[id] ?: (if (freeL.isEmpty()) return else freeL.removeAt(freeL.size - 1))
-                    downL[id] = l
-                    l.x = e.getX(i) * sx
-                    l.y = e.getY(i) * sy
-                    place(l, l.x, l.y)
-                    tx?.setVisibility(l.sc, true)
-                }
-                MotionEvent.ACTION_MOVE -> for (k in 0 until e.pointerCount) downL[e.getPointerId(k)]?.let {
-                    it.x = e.getX(k) * sx
-                    it.y = e.getY(k) * sy
-                    place(it, it.x, it.y)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> downL.remove(e.getPointerId(i))?.let { letGoL(it) }
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                    downL[e.getPointerId(i)] = android.graphics.PointF(e.getX(i) * kx, e.getY(i) * ky)
+                MotionEvent.ACTION_MOVE -> for (k in 0 until e.pointerCount) downL[e.getPointerId(k)]?.set(e.getX(k) * kx, e.getY(k) * ky)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> downL.remove(e.getPointerId(i))?.let { ringAt(it) }
                 MotionEvent.ACTION_CANCEL -> lift()
+                else -> return
             }
-            tx?.apply()
+            redraw()
         }
 
-        /** Takes the layers away (the picture they sit on is going, or "Show taps" was turned off). */
+        /** Takes the layer away (the picture it sits on is going, or "Show taps" was turned off). */
         fun drop() {
-            val all = freeL + downL.values + ringL
-            freeL.clear()
+            android.view.Choreographer.getInstance().removeFrameCallback(frame)
+            queued = false
+            shown = false
             downL.clear()
-            ringL.clear()
             fading.clear()
-            nextL = 0
             parentLayer = null
-            dot = 0
-            if (all.isEmpty()) return
-            try {
-                for (l in all) tx?.reparent(l.sc, null)
-                tx?.apply()
-            } catch (_: Throwable) {}
-            for (l in all) {
-                try { l.surface.release() } catch (_: Throwable) {}
-                try { l.sc.release() } catch (_: Throwable) {}
-            }
+            val sc = layer ?: return
+            layer = null
+            try { tx?.reparent(sc, null)?.apply() } catch (_: Throwable) {}
+            try { paper?.release() } catch (_: Throwable) {}
+            paper = null
+            try { sc.release() } catch (_: Throwable) {}
         }
 
         // ---- as views (older Android) ----
@@ -629,9 +615,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             for (d in fingers.values) letGo(d)
             fingers.clear()
             if (downL.isNotEmpty()) {
-                for (l in downL.values) letGoL(l)
+                for (p in downL.values) ringAt(p)
                 downL.clear()
-                tx?.apply()
+                redraw()
             }
         }
 
@@ -935,9 +921,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        Debug.write("viewer: window focus ${if (hasFocus) "gained" else "lost"}")
         if (hasFocus) {
-            immersive()
+            // Touches sent to the display move focus away and back on almost every tap, so only redo full
+            // screen when the system bars really are showing.
+            val bars = Build.VERSION.SDK_INT < 30 ||
+                window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.systemBars()) != false
+            if (bars) immersive()
             if (!startedHidden) {
                 // The display is a text editor so typing works, which makes Android want to pop the
                 // keyboard up when the viewer opens. Keep it closed until the keyboard icon is tapped.
