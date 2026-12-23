@@ -401,58 +401,83 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         loadAppName()
     }
 
-    /** "Show taps": a small circle under each finger on the display, and a ring that fades where it lifted. Never takes a touch itself. */
-    private inner class TapDots : View(this@ViewerActivity) {
-        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.FILL; color = android.graphics.Color.argb(80, 255, 255, 255)
+    /**
+     * "Show taps": a small circle under each finger on the display, and a ring that fades where it lifted. Never takes a touch
+     * itself. Each circle is its own small view that is only moved, so following a finger never redraws the whole screen.
+     * They are all made up front and only shown and hidden, which needs no new layout while a finger is down.
+     */
+    private inner class TapDots : FrameLayout(this@ViewerActivity) {
+        private val size = (Ui.dpf(this@ViewerActivity, 16f) * 2).toInt()
+        private val spare = ArrayList<View>()
+        private val fingers = HashMap<Int, View>()
+        private val rings = ArrayList<View>()
+        private var nextRing = 0
+
+        private fun circle(fill: Int, stroke: Int): View = View(this@ViewerActivity).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(fill)
+                if (stroke > 0) setStroke(stroke, android.graphics.Color.WHITE)
+            }
+            visibility = View.INVISIBLE
         }
-        private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE; strokeWidth = Ui.dpf(this@ViewerActivity, 2f); color = android.graphics.Color.WHITE
+
+        init {
+            val line = Ui.dpf(this@ViewerActivity, 2f).toInt().coerceAtLeast(1)
+            for (i in 0 until 10) {
+                spare.add(circle(android.graphics.Color.argb(80, 255, 255, 255), 0).also { addView(it, FrameLayout.LayoutParams(size, size)) })
+                rings.add(circle(android.graphics.Color.TRANSPARENT, line).also { addView(it, FrameLayout.LayoutParams(size, size)) })
+            }
         }
-        private val radius = Ui.dpf(this@ViewerActivity, 16f)
-        private val fingers = HashMap<Int, android.graphics.PointF>()
-        private val rings = ArrayList<Triple<Float, Float, Long>>() // x, y, when it lifted
+
+        private fun move(d: View, x: Float, y: Float) {
+            d.translationX = x - size / 2f
+            d.translationY = y - size / 2f
+        }
+
+        private fun letGo(d: View) {
+            d.visibility = View.INVISIBLE
+            spare.add(d)
+            val r = rings[nextRing]
+            nextRing = (nextRing + 1) % rings.size
+            r.animate().cancel()
+            r.translationX = d.translationX
+            r.translationY = d.translationY
+            r.scaleX = 1f
+            r.scaleY = 1f
+            r.alpha = 0.8f
+            r.visibility = View.VISIBLE
+            r.animate().scaleX(1.75f).scaleY(1.75f).alpha(0f).setDuration(250).withEndAction { r.visibility = View.INVISIBLE }
+        }
 
         fun track(e: MotionEvent, v: View) {
             val ox = v.left.toFloat()
             val oy = v.top.toFloat()
             val i = e.actionIndex
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
-                    fingers[e.getPointerId(i)] = android.graphics.PointF(e.getX(i) + ox, e.getY(i) + oy)
-                MotionEvent.ACTION_MOVE -> for (k in 0 until e.pointerCount) fingers[e.getPointerId(k)]?.set(e.getX(k) + ox, e.getY(k) + oy)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
-                    fingers.remove(e.getPointerId(i))?.let { rings.add(Triple(it.x, it.y, android.os.SystemClock.uptimeMillis())) }
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    val id = e.getPointerId(i)
+                    val d = fingers[id] ?: (if (spare.isEmpty()) return else spare.removeAt(spare.size - 1))
+                    fingers[id] = d
+                    move(d, e.getX(i) + ox, e.getY(i) + oy)
+                    d.visibility = View.VISIBLE
+                }
+                MotionEvent.ACTION_MOVE -> for (k in 0 until e.pointerCount) fingers[e.getPointerId(k)]?.let { move(it, e.getX(k) + ox, e.getY(k) + oy) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> fingers.remove(e.getPointerId(i))?.let { letGo(it) }
                 MotionEvent.ACTION_CANCEL -> lift()
             }
-            invalidate()
         }
 
         /** Every finger lets go at once: each circle turns into the fading ring. */
         fun lift() {
-            for (p in fingers.values) rings.add(Triple(p.x, p.y, android.os.SystemClock.uptimeMillis()))
+            for (d in fingers.values) letGo(d)
             fingers.clear()
-            invalidate()
         }
 
         fun clear() {
+            for (d in fingers.values) { d.visibility = View.INVISIBLE; spare.add(d) }
             fingers.clear()
-            rings.clear()
-            invalidate()
-        }
-
-        override fun onDraw(c: android.graphics.Canvas) {
-            for (p in fingers.values) c.drawCircle(p.x, p.y, radius, fill)
-            val now = android.os.SystemClock.uptimeMillis()
-            val it = rings.iterator()
-            while (it.hasNext()) {
-                val r = it.next()
-                val t = (now - r.third) / 250f
-                if (t >= 1f) { it.remove(); continue }
-                ring.alpha = (200 * (1f - t)).toInt()
-                c.drawCircle(r.first, r.second, radius * (1f + 0.75f * t), ring)
-            }
-            if (rings.isNotEmpty()) postInvalidateOnAnimation()
+            for (r in rings) { r.animate().cancel(); r.visibility = View.INVISIBLE }
         }
     }
 
