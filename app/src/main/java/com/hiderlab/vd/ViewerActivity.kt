@@ -175,7 +175,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             val fps = pk != null && AppSettings.showFps(this@ViewerActivity, pk)
             // In full screen only the floating counter shows numbers, and only with "Show FPS" on: otherwise read nothing.
             // Memory and CPU: for the counter in full screen, for the pills outside it.
-            val mem = pk != null && if (fullscreen) fps && AppSettings.showFpsMem(this@ViewerActivity, pk) else AppSettings.showStats(this@ViewerActivity)
+            val mem = pk != null && if (fullscreen) fps else AppSettings.showStats(this@ViewerActivity)
             if (pk != null && !statBusy && (fps || mem)) {
                 statBusy = true
                 Thread {
@@ -1072,10 +1072,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         items.add(Ui.MenuItem(if (uiLocked) "Unlock bubble and stats" else "Lock bubble and stats") { toggleLock() })
         items.add(Ui.MenuItem(if (showTaps) "Hide taps" else "Show taps") { toggleTaps() })
         items.add(Ui.MenuItem(if (fpsOn()) "Hide FPS" else "Show FPS") { toggleFps() })
-        pkgOnDisplay?.takeIf { fpsOn() }?.let { pk ->
-            val label = if (AppSettings.showFpsMem(this, pk)) "Hide memory and CPU on counter" else "Show memory and CPU on counter"
-            items.add(Ui.MenuItem(label) { AppSettings.setShowFpsMem(this, pk, !AppSettings.showFpsMem(this, pk)) })
-        }
         Ui.menu(this, moreIcon, items)
     }
 
@@ -1126,7 +1122,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val show = pk != null && fpsOn() && fullscreen // at the top of the viewer when not in full screen
         fpsView.visibility = if (show) View.VISIBLE else View.GONE
         if (!show || pk == null) return
-        fpsView.details = AppSettings.showFpsMem(this, pk)
         fpsView.show(statLast)
         placeFps()
     }

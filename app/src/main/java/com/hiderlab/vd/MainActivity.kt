@@ -1815,8 +1815,7 @@ class MainActivity : Activity() {
             section("Viewer", listOf(
                 settingsToggle("Open in full screen", "The display fills the screen; a floating bubble opens the controls.", AppSettings.fullscreen(this, pkg)) { AppSettings.setFullscreen(this, pkg, it) },
                 settingsToggle("Touch input", "Off makes the viewer view-only: touches on the display are ignored. The keyboard still works.", AppSettings.touchInput(this, pkg)) { AppSettings.setTouchInput(this, pkg, it) },
-                settingsToggle("Show FPS", "This app's frames per second: a pill in the viewer, or a counter in full screen that sticks to the top or bottom.", AppSettings.showFps(this, pkg)) { AppSettings.setShowFps(this, pkg, it) },
-                settingsToggle("Memory and CPU", "Adds them to the full screen counter. Needs Show FPS.", AppSettings.showFpsMem(this, pkg)) { AppSettings.setShowFpsMem(this, pkg, it) },
+                settingsToggle("Show FPS", "This app's frames per second in the viewer. In full screen, a counter with memory and CPU too, stuck to the top or bottom.", AppSettings.showFps(this, pkg)) { AppSettings.setShowFps(this, pkg, it) },
                 settingsTri("Suppress keyboard requests", "Keyboard only opens from the keyboard icon.",
                     AppSettings.appSuppressKeyboard(this, pkg), AppSettings.suppressKeyboard(this)) { AppSettings.setAppSuppressKeyboard(this, pkg, it) },
                 settingsTri("Back gesture controls the app", "Back inside the viewer goes back inside the app.",
@@ -1869,7 +1868,7 @@ class MainActivity : Activity() {
                 settingsLimit("Stop app at time", Limit.CLOCK, AppSettings.autoStopAt(this), null) { AppSettings.setAutoStopAt(this, it); Vd.refreshDeadlines(applicationContext); refreshTasks() }
             ), "Used by apps with no setting of their own. Set one per app from its ⋮ menu. Stopping closes the app and removes its display. Low battery only applies when not charging. Overheating uses the battery temperature and applies even while charging.")
             section("Behavior", listOf(
-                settingsToggle("Show memory and CPU", "On each running app and in the viewer. The full screen counter has its own switch in each app's settings.", AppSettings.showStats(this)) {
+                settingsToggle("Show memory and CPU", "On each running app and in the viewer. The full screen counter (Show FPS) always includes them.", AppSettings.showStats(this)) {
                     AppSettings.setShowStats(this, it)
                     // Shown or removed right away, not after the next refresh.
                     if (it) startStats() else { stopStats(); statsCache = emptyMap() }

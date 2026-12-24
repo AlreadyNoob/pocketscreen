@@ -9,7 +9,7 @@ import android.util.TypedValue
 import android.view.View
 
 /**
- * The full screen stats counter: a capsule with the frame rate, a graph of its last 30 readings and, if wanted, the app's
+ * The full screen stats counter: a capsule with the frame rate, a graph of its last 30 readings and the app's
  * memory and CPU use. It draws itself and every part has a fixed width, so a new reading never moves or lays out anything.
  * Its colours are always the dark ones: it sits on top of the app's picture.
  */
@@ -50,10 +50,6 @@ class StatsPill(context: Context) : View(context) {
     private var cpu = "–"
     private val history = ArrayList<Int>()
 
-    /** Whether memory and CPU are shown too. */
-    var details = false
-        set(on) { if (field != on) { field = on; requestLayout(); invalidate() } }
-
     fun show(s: Vd.Stat?) {
         val f = s?.fps
         val m = s?.memMb?.let { if (it >= 1000) String.format("%.1f GB", it / 1024f) else "$it MB" } ?: "–"
@@ -79,8 +75,7 @@ class StatsPill(context: Context) : View(context) {
     }
 
     override fun onMeasure(w: Int, h: Int) {
-        var width = pad + fpsW + 3 * d + unitW + gap + graphW + pad
-        if (details) width += gap + labelW + valueW
+        val width = pad + fpsW + 3 * d + unitW + gap + graphW + gap + labelW + valueW + pad
         setMeasuredDimension(Math.ceil(width.toDouble()).toInt(), Math.ceil(maxOf(34f * d, sp(30f)).toDouble()).toInt())
     }
 
@@ -112,13 +107,11 @@ class StatsPill(context: Context) : View(context) {
         }
         x += graphW
 
-        if (details) {
-            x += gap
-            c.drawText("RAM", x, h / 2f - sp(2f), label)
-            c.drawText("CPU", x, h / 2f + sp(11f), label)
-            c.drawText(mem, x + labelW, h / 2f - sp(2f), value)
-            c.drawText(cpu, x + labelW, h / 2f + sp(11f), value)
-        }
+        x += gap
+        c.drawText("RAM", x, h / 2f - sp(2f), label)
+        c.drawText("CPU", x, h / 2f + sp(11f), label)
+        c.drawText(mem, x + labelW, h / 2f - sp(2f), value)
+        c.drawText(cpu, x + labelW, h / 2f + sp(11f), value)
     }
 
     private companion object {
