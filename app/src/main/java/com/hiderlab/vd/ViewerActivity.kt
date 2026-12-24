@@ -242,14 +242,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var barsSide: Boolean? = null
 
     private fun tool(kind: Int, name: String, desc: String, onClick: () -> Unit): Tool {
-        val icon = IconView(this, kind, 30, interactive = false)
+        val icon = IconView(this, kind, 44, interactive = false) // the size of the old bar buttons
         val label = Ui.text(this, name, 10f, Ui.MUTED)
         label.isSingleLine = true
         val v = LinearLayout(this)
         v.orientation = LinearLayout.VERTICAL
         v.gravity = Gravity.CENTER
-        v.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 30)))
-        v.addView(label, LinearLayout.LayoutParams(-2, -2))
+        v.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)))
+        v.addView(label, LinearLayout.LayoutParams(-2, -2).apply { topMargin = -Ui.dp(this@ViewerActivity, 8) })
         v.isClickable = true
         v.isFocusable = true
         v.contentDescription = desc
@@ -307,7 +307,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
         // With the keyboard up the side columns are short: the buttons keep their icons and drop their names.
         rightRail.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val names = if (v.height >= Ui.dp(this, 280)) View.VISIBLE else View.GONE
+            val names = if (v.height >= Ui.dp(this, 320)) View.VISIBLE else View.GONE
             if (barsSide == true) ui.post { for (t in tools) if (t.label.visibility != names) t.label.visibility = names }
         }
     }
@@ -323,8 +323,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             else topBar.addView(backTool.view, 0, LinearLayout.LayoutParams(Ui.dp(this, 48), -1))
             for (t in tools) {
                 (t.view.parent as? ViewGroup)?.removeView(t.view)
-                if (side) rightRail.addView(t.view, LinearLayout.LayoutParams(-1, 0, 1f))
-                else { t.label.visibility = View.VISIBLE; bottomBar.addView(t.view, LinearLayout.LayoutParams(0, -1, 1f)) }
+                if (side) rightRail.addView(t.view, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(Ui.dp(this@ViewerActivity, 4), Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 4), Ui.dp(this@ViewerActivity, 2)) })
+                else { t.label.visibility = View.VISIBLE; bottomBar.addView(t.view, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 3), Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 3)) }) }
             }
         }
         val upAndDown = if (!fullscreen && !side) View.VISIBLE else View.GONE
