@@ -69,18 +69,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private val warnBg get() = if (Ui.DARK) 0xFF5C3B00.toInt() else 0xFFFFE0B2.toInt()
     private val warnFg get() = if (Ui.DARK) 0xFFFFD9A0.toInt() else 0xFF6D3F00.toInt()
     private lateinit var box: FrameLayout
-    private var barRef: LinearLayout? = null
     private var insL = 0 // space at the left and right the picture keeps clear of (camera cutout, system bars)
     private var insR = 0
     private lateinit var titleView: TextView
-    private lateinit var subRow: FitRow
-    private lateinit var titlesCol: LinearLayout
-    private lateinit var pillsBar: LinearLayout
+    private lateinit var timeView: TextView
     private lateinit var kbIcon: IconView
-    private lateinit var fsIcon: IconView
     private lateinit var moreIcon: IconView
     private var touchEnabled = true
-    private lateinit var barView: View
     private lateinit var rootView: View
     private lateinit var bubble: BubbleView
     private var macroUi: MacroUi? = null
@@ -162,9 +157,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         }
     }
 
-    private var statMem: TextView? = null
-    private var statCpu: TextView? = null
-    private var statFps: TextView? = null
     private var statLast: Vd.Stat? = null
     @Volatile private var statBusy = false
 
@@ -175,17 +167,17 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             val fps = pk != null && AppSettings.showFps(this@ViewerActivity, pk)
             // In full screen only the floating counter shows numbers, and only with "Show FPS" on: otherwise read nothing.
             // Memory and CPU: for the counter in full screen, for the pills outside it.
-            val mem = pk != null && if (fullscreen) fps else AppSettings.showStats(this@ViewerActivity)
-            if (pk != null && !statBusy && (fps || mem)) {
+            val mem = pk != null && (fps || (!fullscreen && AppSettings.showStats(this@ViewerActivity)))
+            if (pk != null && !statBusy && mem) {
                 statBusy = true
                 Thread {
                     try {
                         val s = Vd.appStats(if (mem) listOf(pk) else emptyList(), if (fps) listOf(pk) else emptyList())[pk]
                         ui.post {
                             statLast = s
-                            if (fps && ::fpsView.isInitialized) {
-                                if (pk != graphPkg) { graphPkg = pk; fpsView.forget() }
-                                s?.fps?.let { fpsView.add(it) }
+                            if (fps && ::fpsView.isInitialized && ::sideStats.isInitialized) {
+                                if (pk != graphPkg) { graphPkg = pk; forgetGraphs() }
+                                s?.fps?.let { fpsView.add(it); barStats.add(it); sideStats.add(it) }
                             }
                             applyStat()
                         }
@@ -198,75 +190,155 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     }
 
     private fun applyStat() {
-        statMem?.let { val t = Vd.memText(statLast); if (it.text.toString() != t) it.text = t }
-        statCpu?.let { val t = Vd.cpuText(statLast); if (it.text.toString() != t) it.text = t }
-        statFps?.let { val t = Vd.fpsText(statLast); if (it.text.toString() != t) it.text = t }
+        if (::sideStats.isInitialized) {
+            barStats.show(statLast)
+            sideStats.show(statLast)
+        }
         updateFpsCounter()
     }
 
-    /** In portrait the pills sit in a row of their own across the whole screen and wrap onto more lines when needed; in landscape they stay under the title. */
-    private fun placePills() {
-        if (!::subRow.isInitialized || !::pillsBar.isInitialized) return
-        val portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-        val want: ViewGroup = if (portrait) pillsBar else titlesCol
-        if (subRow.parent !== want) {
-            (subRow.parent as? ViewGroup)?.removeView(subRow)
-            if (portrait) {
-                subRow.maxLines = 3
-                want.addView(subRow, LinearLayout.LayoutParams(-1, -2))
-            } else {
-                subRow.maxLines = 1
-                want.addView(subRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@ViewerActivity, 3) })
-            }
-        }
-        updatePillsBar()
+    private fun forgetGraphs() {
+        if (::fpsView.isInitialized) fpsView.forget()
+        if (::sideStats.isInitialized) { barStats.forget(); sideStats.forget() }
     }
 
-    /** The full-width row shows only while it has pills in it, and not in full screen. */
-    private fun updatePillsBar() {
-        if (!::pillsBar.isInitialized) return
-        val on = subRow.parent === pillsBar && subRow.childCount > 0 && !fullscreen
-        val v = if (on) View.VISIBLE else View.GONE
-        if (pillsBar.visibility != v) pillsBar.visibility = v
-    }
-
-    /** The pills under the title: how long it has run (accent), memory and CPU, then the display's shape and size. */
+    /** Brings the bars up to date: running time, stats, and which buttons are lit because something is off or running. */
     private fun showSub(status: String, err: Boolean, stats: Boolean = false) {
-        subRow.removeAllViews()
-        statMem = null
-        statCpu = null
-        statFps = null
-        fun add(label: String, fg: Int, bg: Int): TextView {
-            val t = Ui.pill(this, label, fg, bg, 11f)
-            t.isSingleLine = true
-            t.ellipsize = TextUtils.TruncateAt.END
-            t.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3))
-            subRow.addView(t)
-            return t
+        if (!::sideStats.isInitialized) return
+        errView.visibility = if (err && !fullscreen) View.VISIBLE else View.GONE
+        if (err) errView.text = "Input error: ${Vd.inputError}"
+        timeView.text = status
+        sideStats.time = status.removePrefix("Running ")
+        val frames = stats && fpsOn()
+        barStats.parts(frames, stats)
+        sideStats.parts(frames, stats)
+        barStats.visibility = if (stats) View.VISIBLE else View.GONE
+        barStats.show(statLast)
+        sideStats.show(statLast)
+        soundTool.icon.setKind(if (muted) IconView.MUTED else IconView.VOLUME)
+        soundTool.view.contentDescription = if (muted) "Unmute audio" else "Mute audio"
+        light(soundTool, muted)
+        touchTool.view.contentDescription = if (touchEnabled) "Turn off touch input" else "Turn on touch input"
+        light(touchTool, !touchEnabled)
+        light(macroTool, Macro.state(displayId) != Macro.STOPPED)
+    }
+
+    // ---- the controls around the picture when not in full screen: a column on each side with the phone on its side, a top and a bottom bar when it is upright ----
+
+    private class Tool(val view: LinearLayout, val icon: IconView, val label: TextView)
+
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var leftRail: LinearLayout
+    private lateinit var rightRail: LinearLayout
+    private lateinit var barStats: StatsPill
+    private lateinit var sideStats: StatsPill
+    private lateinit var errView: TextView
+    private lateinit var backTool: Tool
+    private lateinit var soundTool: Tool
+    private lateinit var touchTool: Tool
+    private lateinit var macroTool: Tool
+    private var tools: List<Tool> = emptyList() // everything but Back, in order
+    private var barsSide: Boolean? = null
+
+    private fun tool(kind: Int, name: String, desc: String, onClick: () -> Unit): Tool {
+        val icon = IconView(this, kind, 30, interactive = false)
+        val label = Ui.text(this, name, 10f, Ui.MUTED)
+        label.isSingleLine = true
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.VERTICAL
+        v.gravity = Gravity.CENTER
+        v.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 30)))
+        v.addView(label, LinearLayout.LayoutParams(-2, -2))
+        v.isClickable = true
+        v.isFocusable = true
+        v.contentDescription = desc
+        v.background = Ui.withRipple(null, Ui.dpf(this, 12f))
+        v.setOnClickListener { onClick() }
+        return Tool(v, icon, label)
+    }
+
+    private fun light(t: Tool, on: Boolean) {
+        t.icon.tint = if (on) warnFg else Ui.TEXT
+        t.label.setTextColor(if (on) warnFg else Ui.MUTED)
+        t.view.background = Ui.withRipple(if (on) Ui.shape(warnBg, Ui.dpf(this, 12f)) else null, Ui.dpf(this, 12f))
+    }
+
+    private fun bar(vertical: Boolean): LinearLayout = LinearLayout(this).also {
+        it.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        it.gravity = Gravity.CENTER
+        it.setBackgroundColor(Ui.BG)
+        it.visibility = View.GONE
+    }
+
+    private fun buildBars() {
+        backTool = tool(IconView.BACK, "Back", "Back to main menu") { leave() }
+        soundTool = tool(IconView.VOLUME, "Sound", "Mute audio") { toggleMute() }
+        touchTool = tool(IconView.TOUCH, "Touch", "Turn off touch input") { toggleTouch() }
+        val kb = tool(IconView.KEYBOARD, "Keyboard", "Toggle keyboard") { toggleKeyboard() }
+        macroTool = tool(IconView.MACRO, "Macro", "Macro") { openMacro() }
+        val full = tool(IconView.FULLSCREEN, "Full", "Full screen") { fsDecided = true; setFullscreen(true) }
+        val more = tool(IconView.MORE, "More", "More") { showBarMenu() }
+        kbIcon = kb.icon
+        moreIcon = more.icon
+        tools = listOf(soundTool, touchTool, kb, macroTool, full, more)
+
+        topBar = bar(false)
+        bottomBar = bar(false)
+        leftRail = bar(true)
+        rightRail = bar(true)
+
+        val titles = LinearLayout(this)
+        titles.orientation = LinearLayout.VERTICAL
+        titles.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
+        titleView = Ui.text(this, "Display #$displayId", 16f, Ui.TEXT, bold = true)
+        titleView.isSingleLine = true
+        titleView.ellipsize = TextUtils.TruncateAt.END
+        timeView = Ui.text(this, "", 11f, Ui.MUTED)
+        timeView.isSingleLine = true
+        titles.addView(titleView)
+        titles.addView(timeView)
+        barStats = StatsPill(this, compact = true)
+        barStats.visibility = View.GONE
+        topBar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        topBar.addView(barStats, LinearLayout.LayoutParams(-2, -2))
+        sideStats = StatsPill(this, vertical = true)
+        leftRail.addView(sideStats, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // With the keyboard up the side columns are short: the buttons keep their icons and drop their names.
+        rightRail.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val names = if (v.height >= Ui.dp(this, 280)) View.VISIBLE else View.GONE
+            if (barsSide == true) ui.post { for (t in tools) if (t.label.visibility != names) t.label.visibility = names }
         }
-        if (err) {
-            add("Input error: ${Vd.inputError}", Ui.BAD, Ui.SURFACE2)
-            updatePillsBar()
-            return
-        }
-        if (status.isNotEmpty()) add(status, Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
-        if (stats) {
-            if (AppSettings.showStats(this)) {
-                statMem = add(Vd.memText(statLast), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
-                statCpu = add(Vd.cpuText(statLast), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
+    }
+
+    /** Puts the buttons where the way the phone is held wants them, and hides everything in full screen. */
+    private fun placeBars() {
+        if (!::sideStats.isInitialized) return
+        val side = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        if (barsSide != side) {
+            barsSide = side
+            (backTool.view.parent as? ViewGroup)?.removeView(backTool.view)
+            if (side) leftRail.addView(backTool.view, 0, LinearLayout.LayoutParams(-1, Ui.dp(this, 52)))
+            else topBar.addView(backTool.view, 0, LinearLayout.LayoutParams(Ui.dp(this, 48), -1))
+            for (t in tools) {
+                (t.view.parent as? ViewGroup)?.removeView(t.view)
+                if (side) rightRail.addView(t.view, LinearLayout.LayoutParams(-1, 0, 1f))
+                else { t.label.visibility = View.VISIBLE; bottomBar.addView(t.view, LinearLayout.LayoutParams(0, -1, 1f)) }
             }
-            if (fpsOn()) statFps = add(Vd.fpsText(statLast), Ui.ON_ACCENT_CONT, Ui.ACCENT_CONT)
         }
-        if (muted) add("Sound muted", warnFg, warnBg)
-        if (!touchEnabled) add("Touch input off", warnFg, warnBg)
-        when (Macro.state(displayId)) {
-            Macro.PLAYING -> add("Macro running", warnFg, warnBg)
-            Macro.PAUSED -> add("Macro paused", warnFg, warnBg)
-        }
-        add(if (landscape) "Landscape" else "Portrait", Ui.MUTED, Ui.SURFACE2)
-        add("${dw}×${dh}", Ui.MUTED, Ui.SURFACE2)
-        if (rot != 0) add("Rotated ${rot * 90}°", Ui.MUTED, Ui.SURFACE2)
-        updatePillsBar()
+        val upAndDown = if (!fullscreen && !side) View.VISIBLE else View.GONE
+        val sides = if (!fullscreen && side) View.VISIBLE else View.GONE
+        topBar.visibility = upAndDown
+        bottomBar.visibility = upAndDown
+        leftRail.visibility = sides
+        rightRail.visibility = sides
+        if (::errView.isInitialized) errView.visibility = if (!fullscreen && subErr) View.VISIBLE else View.GONE
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ui.post { placeBars(); window.decorView.requestApplyInsets() } // the phone may have been turned
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -327,64 +399,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             }
         })
 
-        // ---- top bar: back, title with small pills under it, then same-size boxed buttons ----
-        // Only the keyboard and full screen buttons sit in the bar; mute, touch input (and lock) live in the "more" menu.
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        bar.gravity = Gravity.CENTER_VERTICAL
-        bar.setBackgroundColor(Ui.BG)
-        bar.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
-        val boxBtn = Ui.dp(this, 44)
-        val gapBtn = Ui.dp(this, 6)
-        fun boxed(kind: Int, desc: String, onClick: () -> Unit): IconView {
-            val b = IconView(this, kind, 44, interactive = false)
-            b.background = Ui.surface(this, 12, clickable = true)
-            b.isClickable = true
-            b.isFocusable = true
-            b.contentDescription = desc
-            b.setOnClickListener { onClick() }
-            return b
-        }
-        fun addBtn(b: IconView) = bar.addView(b, LinearLayout.LayoutParams(boxBtn, boxBtn).apply { leftMargin = gapBtn })
-
-        val back = boxed(IconView.BACK, "Back to main menu") { leave() }
-        bar.addView(back, LinearLayout.LayoutParams(boxBtn, boxBtn))
-
-        val titles = LinearLayout(this)
-        titles.orientation = LinearLayout.VERTICAL
-        titles.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 4), 0)
-        titleView = Ui.text(this, "Display #$displayId", 16f, Ui.TEXT, bold = true)
-        titleView.isSingleLine = true
-        titleView.ellipsize = TextUtils.TruncateAt.END
-        subRow = FitRow(this)
-        titles.addView(titleView)
-        titles.addView(subRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@ViewerActivity, 3) })
-        bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        titlesCol = titles
-
+        // ---- the controls around the picture ----
         uiLocked = AppSettings.uiLocked(this)
-        fsIcon = boxed(IconView.FULLSCREEN, "Full screen") { fsDecided = true; setFullscreen(true) }
-        addBtn(fsIcon)
-
-        kbIcon = boxed(IconView.KEYBOARD, "Toggle keyboard") { toggleKeyboard() }
-        addBtn(kbIcon)
-
-        addBtn(boxed(IconView.MACRO, "Macro") { openMacro() })
-
-        moreIcon = boxed(IconView.MORE, "More") { showBarMenu() }
-        addBtn(moreIcon)
-        root.addView(bar, LinearLayout.LayoutParams(-1, Ui.dp(this, 56)))
-        barRef = bar
-        // In portrait the pills get a row of their own across the whole screen (placePills moves them there).
-        pillsBar = LinearLayout(this)
-        pillsBar.orientation = LinearLayout.VERTICAL
-        pillsBar.setBackgroundColor(Ui.BG)
-        pillsBar.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
-        pillsBar.visibility = View.GONE
-        root.addView(pillsBar, LinearLayout.LayoutParams(-1, -2))
-        placePills()
-        barView = bar
-        rootView = root
+        buildBars()
 
         // ---- the display itself ----
         box = FrameLayout(this)
@@ -397,7 +414,21 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         showTaps = AppSettings.showTaps(this)
         taps = TapDots().also { box.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         buildOverlay()
-        root.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
+        errView = Ui.text(this, "", 12f, Ui.BAD)
+        errView.setBackgroundColor(Ui.SURFACE2)
+        errView.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4))
+        errView.visibility = View.GONE
+        box.addView(errView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        val middle = LinearLayout(this)
+        middle.orientation = LinearLayout.HORIZONTAL
+        middle.addView(leftRail, LinearLayout.LayoutParams(Ui.dp(this, 64), -1))
+        middle.addView(box, LinearLayout.LayoutParams(0, -1, 1f))
+        middle.addView(rightRail, LinearLayout.LayoutParams(Ui.dp(this, 64), -1))
+        root.addView(topBar, LinearLayout.LayoutParams(-1, Ui.dp(this, 56)))
+        root.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, Ui.dp(this, 60)))
+        rootView = root
+        placeBars()
         // The exclusion goes on the full-width box, so it covers the real screen edges even when the
         // display is letterboxed inside it.
         box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
@@ -978,7 +1009,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     override fun onResume() {
         super.onResume()
-        if (::subRow.isInitialized) {
+        if (::sideStats.isInitialized) {
             ui.post(poll)
             ui.removeCallbacks(statLoop)
             ui.post(statLoop)
@@ -1067,11 +1098,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     /** The "more" menu: mute, touch input and lock as plain text rows whose wording follows the current state. */
     private fun showBarMenu() {
         val items = ArrayList<Ui.MenuItem>()
-        items.add(Ui.MenuItem(if (muted) "Unmute audio" else "Mute audio") { toggleMute() })
-        items.add(Ui.MenuItem(if (touchEnabled) "Turn off touch input" else "Turn on touch input") { toggleTouch() })
         items.add(Ui.MenuItem(if (uiLocked) "Unlock bubble and stats" else "Lock bubble and stats") { toggleLock() })
         items.add(Ui.MenuItem(if (showTaps) "Hide taps" else "Show taps") { toggleTaps() })
         items.add(Ui.MenuItem(if (fpsOn()) "Hide FPS" else "Show FPS") { toggleFps() })
+        items.add(Ui.MenuItem((if (landscape) "Landscape" else "Portrait") + " ${dw}×${dh}" + (if (rot != 0) ", rotated ${rot * 90}°" else ""), action = null))
         Ui.menu(this, moreIcon, items)
     }
 
@@ -1166,7 +1196,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         AppSettings.setShowFps(this, pk, want)
         subStat = AppSettings.showStats(this) || want
         statLast = statLast?.copy(fps = null)
-        if (::fpsView.isInitialized) fpsView.forget()
+        forgetGraphs()
         redrawSub()
         updateFpsCounter()
         ui.removeCallbacks(statLoop)
@@ -1224,9 +1254,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
 
     private fun setFullscreen(on: Boolean) {
         fullscreen = on
-        val v = if (on) View.GONE else View.VISIBLE
-        barView.visibility = v
-        updatePillsBar()
+        placeBars()
         bubble.visibility = if (on) View.VISIBLE else View.GONE
         updateFpsCounter()
         rootView.requestApplyInsets()
@@ -1612,49 +1640,34 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
      * left edge, in landscape, doesn't touch a bar along the top.
      */
     private fun sidesFor(ins: WindowInsets) {
-        if (fullscreen) { applySides(0, 0, 0, 0); return }
-        var l: Int
-        var r: Int
-        var top: Int
-        var barL = 0
-        var barR = 0
-        var cutL = 0
-        var cutR = 0
+        if (fullscreen) { applySides(0, 0); return }
+        val l: Int
+        val r: Int
         if (Build.VERSION.SDK_INT >= 30) {
             val all = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val sys = ins.getInsets(WindowInsets.Type.systemBars())
-            val cut = ins.getInsets(WindowInsets.Type.displayCutout())
-            l = all.left; r = all.right; top = all.top
-            barL = sys.left; barR = sys.right
-            cutL = cut.left; cutR = cut.right
+            l = all.left; r = all.right
         } else {
-            l = ins.systemWindowInsetLeft; r = ins.systemWindowInsetRight; top = ins.systemWindowInsetTop
-            barL = l; barR = r
+            l = ins.systemWindowInsetLeft; r = ins.systemWindowInsetRight
         }
-        if ((cutL > 0 || cutR > 0) && Build.VERSION.SDK_INT >= 28) {
-            val w = window.decorView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-            val band = Rect(0, top, w, top + Ui.dp(this, 56)) // where the bar is
-            for (rc in ins.displayCutout?.boundingRects.orEmpty()) {
-                if (!Rect.intersects(rc, band)) continue
-                if (rc.centerX() < w / 2) barL = maxOf(barL, cutL) else barR = maxOf(barR, cutR)
-            }
-        }
-        applySides(l, r, barL, barR)
+        applySides(l, r)
     }
 
-    private fun applySides(l: Int, r: Int, barL: Int, barR: Int) {
-        insL = l
-        insR = r
-        barRef?.let {
-            val pl = Ui.dp(this, 8) + barL
-            val pr = Ui.dp(this, 8) + barR
-            if (it.paddingLeft != pl || it.paddingRight != pr) it.setPadding(pl, 0, pr, 0)
-        }
-        if (::pillsBar.isInitialized) {
-            val pl = Ui.dp(this, 12) + barL
-            val pr = Ui.dp(this, 12) + barR
-            if (pillsBar.paddingLeft != pl || pillsBar.paddingRight != pr) pillsBar.setPadding(pl, 0, pr, Ui.dp(this, 8))
-            placePills() // the phone may have been turned
+    /** With side columns they take the camera cutout's space themselves; otherwise the bars and the picture keep clear of it. */
+    private fun applySides(l: Int, r: Int) {
+        placeBars() // the phone may have been turned
+        val side = barsSide == true
+        insL = if (side) 0 else l
+        insR = if (side) 0 else r
+        if (::sideStats.isInitialized) {
+            fun width(v: View, w: Int) { val lp = v.layoutParams ?: return; if (lp.width != w) { lp.width = w; v.layoutParams = lp } }
+            if (side) {
+                width(leftRail, Ui.dp(this, 64) + l)
+                width(rightRail, Ui.dp(this, 64) + r)
+                leftRail.setPadding(l, 0, 0, 0)
+                rightRail.setPadding(0, 0, r, 0)
+            }
+            topBar.setPadding(Ui.dp(this, 8) + l, 0, Ui.dp(this, 8) + r, 0)
+            bottomBar.setPadding(l, 0, r, 0)
         }
         if (::box.isInitialized && ::sv.isInitialized) fit()
     }
@@ -1731,63 +1744,3 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     }
 }
 
-/**
- * A row of small pills that shows as many whole pills as fit, wrapping onto more lines up to [maxLines], and hides the
- * rest, so none is cut in half.
- */
-private class FitRow(ctx: Context) : ViewGroup(ctx) {
-    private val gap = Ui.dp(ctx, 5)
-    private val lineGap = Ui.dp(ctx, 5)
-    private var shown = 0
-    private var xs = IntArray(0)
-    private var ys = IntArray(0)
-
-    var maxLines = 1
-        set(v) { if (field != v) { field = v; requestLayout() } }
-
-    override fun onMeasure(wSpec: Int, hSpec: Int) {
-        val avail = MeasureSpec.getSize(wSpec)
-        val atMost = MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST)
-        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        if (xs.size < childCount) { xs = IntArray(childCount); ys = IntArray(childCount) }
-        var x = 0
-        var y = 0
-        var lineH = 0
-        var line = 1
-        var widest = 0
-        shown = 0
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            c.measure(atMost, free)
-            val w = c.measuredWidth
-            var px = if (x == 0) 0 else x + gap
-            // The first pill is always shown (shortened with "..." if it must be); the rest only when they fit whole.
-            if (i > 0 && px + w > avail) {
-                if (line >= maxLines) break
-                line++
-                y += lineH + lineGap
-                lineH = 0
-                px = 0
-            }
-            xs[i] = px
-            ys[i] = y
-            x = px + w
-            widest = maxOf(widest, x)
-            lineH = maxOf(lineH, c.measuredHeight)
-            shown = i + 1
-        }
-        val total = if (shown == 0) 0 else y + lineH
-        setMeasuredDimension(if (MeasureSpec.getMode(wSpec) == MeasureSpec.EXACTLY) avail else widest, total)
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (i < shown) c.layout(xs[i], ys[i], xs[i] + c.measuredWidth, ys[i] + c.measuredHeight)
-            else c.layout(0, 0, 0, 0)
-        }
-    }
-
-    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
-        if (indexOfChild(child) < shown) super.drawChild(canvas, child, drawingTime) else false
-}
