@@ -308,6 +308,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        statsExec.shutdown() // its thread would otherwise outlive this screen
         try { unregisterReceiver(pkgReceiver) } catch (_: Throwable) {}
         Vd.listeners.remove(refreshRunnable)
         Shizuku.removeBinderReceivedListener(binderListener)

@@ -127,9 +127,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private var kbToggledByUser = false
     private val ui = Handler(Looper.getMainLooper())
 
+    @Volatile private var pollBusy = false
+
     private val poll = object : Runnable {
         override fun run() {
-            Thread {
+            // A slow answer from the helper must not leave one more thread waiting behind it every second.
+            if (!pollBusy) { pollBusy = true; Thread { try {
                 Vd.refreshInfo()
                 val gone = Vd.display(displayId) == null
                 val r = try { Vd.service?.rotation(displayId) ?: 0 } catch (_: Throwable) { 0 }
@@ -154,7 +157,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
                     subReady = true
                     redrawSub()
                 }
-            }.start()
+            } finally { pollBusy = false } }.start() }
             ui.postDelayed(this, 1000)
         }
     }
@@ -170,7 +173,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         override fun run() {
             val pk = pkgOnDisplay
             val fps = pk != null && AppSettings.showFps(this@ViewerActivity, pk)
-            if (pk != null && !statBusy && (fps || AppSettings.showStats(this@ViewerActivity))) {
+            // In full screen only the floating counter shows numbers, and only with "Show FPS" on: otherwise read nothing.
+            if (pk != null && !statBusy && (fps || (!fullscreen && AppSettings.showStats(this@ViewerActivity)))) {
                 statBusy = true
                 Thread {
                     try {

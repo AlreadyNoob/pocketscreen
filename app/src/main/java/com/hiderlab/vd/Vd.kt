@@ -307,7 +307,7 @@ object Vd {
 
     // ---- frames per second ----
 
-    private class FpsState { @Volatile var fps: Int? = null; var layer: String? = null; var checked = 0L; var at = 0L }
+    private class FpsState { val busy = java.util.concurrent.atomic.AtomicBoolean(); @Volatile var fps: Int? = null; var layer: String? = null; var checked = 0L; var at = 0L }
     private val fpsStates = java.util.concurrent.ConcurrentHashMap<String, FpsState>()
     private val fpsPool: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newCachedThreadPool(
         java.util.concurrent.ThreadFactory { r -> Thread(r, "vd-fps").also { it.isDaemon = true } })
@@ -354,9 +354,23 @@ object Vd {
         return layerLineRe.find(t)?.groupValues?.get(1) ?: t
     }
 
+    private var flingerFailed = false
+
+    /** SurfaceFlinger's report: asked for directly, or through the [fallback] command where that doesn't work. */
+    private fun flinger(keep: String, fallback: String, vararg args: String): String {
+        val out = try { service?.flinger(arrayOf(*args), keep) } catch (t: Throwable) { "ERR: $t" }
+        val bad = out != null && (out.startsWith("ERR") || "Permission Denial" in out)
+        if (out != null && !bad && out.isNotBlank()) return out
+        if (bad && !flingerFailed) {
+            flingerFailed = true
+            log("fps: can't ask SurfaceFlinger directly: " + out?.take(200))
+        }
+        return exec(fallback)
+    }
+
     /** The layers that carry [pkg]'s picture, best guesses first: a game's SurfaceView, then its other buffer layers. */
     private fun layerNamesFor(pkg: String): List<String> {
-        val out = exec("dumpsys SurfaceFlinger --list | grep -F \"$pkg\"")
+        val out = flinger(pkg, "dumpsys SurfaceFlinger --list | grep -F \"$pkg\"", "--list")
         if (out.startsWith("ERR")) return emptyList()
         val names = out.lines().map { layerNameOf(it) }.filter { it.isNotEmpty() && pkg in it }
         if (names.isEmpty()) log("fps: $pkg: no layer in list: " + out.take(300).replace('\n', ' '))
@@ -367,50 +381,55 @@ object Vd {
 
     /** All the frame times the system keeps for one layer (the newest ~127), two columns only so they fit the helper's output limit. */
     private fun latencyOf(layer: String): String =
-        exec("dumpsys SurfaceFlinger --latency '" + layer.replace("'", "'\\''") + "' | cut -f1,2")
+        flinger("", "dumpsys SurfaceFlinger --latency '" + layer.replace("'", "'\\''") + "' | cut -f1,2", "--latency", layer)
 
     /**
      * How many frames per second [pkg] is putting on screen, or null when that can't be read. Sampled at most every
-     * 0.7 s per app. The right layer is looked for at the start, again every 10 s (an app can start drawing somewhere
-     * else) and right away when the one in use disappears (the app was restarted).
+     * 0.7 s per app. The right layer is looked for at the start, and again only when the reading stops or nearly stops
+     * (the app was restarted, or started drawing somewhere else).
      */
     fun fpsOf(pkg: String): Int? {
         val st = fpsStates.getOrPut(pkg) { FpsState() }
-        synchronized(st) {
+        // While a reading is still going (the phone is slow to answer), no second one queues up behind it.
+        if (!st.busy.compareAndSet(false, true)) return st.fps
+        try {
             val now = android.os.SystemClock.elapsedRealtime()
             if (now - st.at < 700L) return st.fps
             st.at = now
-            try {
-                val layer = st.layer
-                var f: Int? = null
-                var resolve = layer == null && now - st.checked > 2500L
-                if (layer != null) {
-                    if (now - st.checked > 10_000L) resolve = true
-                    else {
-                        val t0 = System.nanoTime()
-                        f = fpsFromLatency(latencyOf(layer), t0)
-                        if (f == null && now - st.checked > 1000L) resolve = true
-                    }
-                }
-                if (resolve) {
-                    st.checked = now
-                    val names = layerNamesFor(pkg)
+            val layer = st.layer
+            var f: Int? = null
+            if (layer != null) {
+                val t0 = System.nanoTime()
+                f = fpsFromLatency(latencyOf(layer), t0)
+            }
+            val since = now - st.checked
+            val resolve = when {
+                layer == null -> since > 2500L
+                f == null -> since > 1000L
+                f < 10 -> since > 10_000L
+                else -> false
+            }
+            if (resolve) {
+                st.checked = now
+                val names = layerNamesFor(pkg)
+                var best = -1
+                var bestLayer: String? = null
+                for (n in names) {
                     val t0 = System.nanoTime()
-                    val jobs = names.map { n -> fpsPool.submit(java.util.concurrent.Callable<Int?> { fpsFromLatency(latencyOf(n), t0) }) }
-                    var best = -1
-                    var bestLayer: String? = null
-                    for ((i, job) in jobs.withIndex()) {
-                        val v = (try { job.get(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) { null }) ?: continue
-                        if (v > best) { best = v; bestLayer = names[i] }
-                    }
-                    st.layer = bestLayer
-                    f = if (bestLayer != null) best else null
-                    log("fps: $pkg: " + (if (bestLayer != null) "$best from $bestLayer" else "no frame times in ${names.size} layers"))
+                    val v = fpsFromLatency(latencyOf(n), t0) ?: continue
+                    if (v > best) { best = v; bestLayer = n }
                 }
-                st.fps = f
-            } catch (_: Throwable) { st.fps = null }
-            return st.fps
+                st.layer = bestLayer
+                f = if (bestLayer != null) best else null
+                log("fps: $pkg: " + (if (bestLayer != null) "$best from $bestLayer" else "no frame times in ${names.size} layers"))
+            }
+            st.fps = f
+        } catch (_: Throwable) {
+            st.fps = null
+        } finally {
+            st.busy.set(false)
         }
+        return st.fps
     }
 
     private val statPrev = HashMap<String, Long>()

@@ -140,6 +140,34 @@ class VdService : IVdService.Stub() {
 
     override fun exec(cmd: String): String = run(cmd)
 
+    private var flingerBinder: IBinder? = null
+
+    /** SurfaceFlinger's report asked for directly, so no shell, "dumpsys" or "cut" process is started each time. */
+    override fun flinger(args: Array<String>, keep: String): String = try {
+        var sf = flingerBinder
+        if (sf == null || !sf.isBinderAlive) {
+            sf = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java).invoke(null, "SurfaceFlinger") as IBinder
+            flingerBinder = sf
+        }
+        val pipe = android.os.ParcelFileDescriptor.createPipe()
+        val text = StringBuilder()
+        // Read while it is being written: a long report would fill the pipe and hang otherwise.
+        val reader = Thread {
+            try {
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).bufferedReader().forEachLine {
+                    if (text.length < 20_000 && (keep in it || "Permission Denial" in it)) text.append(it).append('\n')
+                }
+            } catch (_: Throwable) {}
+        }
+        reader.start()
+        try { sf.dump(pipe[1].fileDescriptor, args) } finally { pipe[1].close() }
+        reader.join(2000)
+        text.toString()
+    } catch (t: Throwable) {
+        "ERR: $t"
+    }
+
     /** Takes tasks out of the Recents screen (used after their app is stopped). Answer: "OK <how many>" or "ERR: ...". */
     override fun removeTasks(ids: String): String = try {
         val binder = Class.forName("android.os.ServiceManager")
@@ -218,7 +246,7 @@ class VdService : IVdService.Stub() {
                 rss += (readFile("/proc/$pid/statm")?.split(' ')?.getOrNull(1)?.toLongOrNull() ?: 0L) * pageKb
                 any = true
                 // Real memory use (PSS) is slower to read, so it is refreshed less often than the rest.
-                if (!smapsDenied && now - (pssAt[pid] ?: 0L) > 5_000L) {
+                if (!smapsDenied && now - (pssAt[pid] ?: 0L) > 15_000L) {
                     try {
                         val roll = java.io.File("/proc/$pid/smaps_rollup").readText()
                         val line = roll.lineSequence().firstOrNull { it.startsWith("Pss:") }
