@@ -174,12 +174,21 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             val pk = pkgOnDisplay
             val fps = pk != null && AppSettings.showFps(this@ViewerActivity, pk)
             // In full screen only the floating counter shows numbers, and only with "Show FPS" on: otherwise read nothing.
-            if (pk != null && !statBusy && (fps || (!fullscreen && AppSettings.showStats(this@ViewerActivity)))) {
+            // Memory and CPU: for the counter in full screen, for the pills outside it.
+            val mem = pk != null && if (fullscreen) fps && AppSettings.showFpsMem(this@ViewerActivity, pk) else AppSettings.showStats(this@ViewerActivity)
+            if (pk != null && !statBusy && (fps || mem)) {
                 statBusy = true
                 Thread {
                     try {
-                        val s = Vd.appStats(listOf(pk), if (fps) listOf(pk) else emptyList())[pk]
-                        ui.post { statLast = s; applyStat() }
+                        val s = Vd.appStats(if (mem) listOf(pk) else emptyList(), if (fps) listOf(pk) else emptyList())[pk]
+                        ui.post {
+                            statLast = s
+                            if (fps && ::fpsView.isInitialized) {
+                                if (pk != graphPkg) { graphPkg = pk; fpsView.forget() }
+                                s?.fps?.let { fpsView.add(it) }
+                            }
+                            applyStat()
+                        }
                     } catch (_: Throwable) {
                     } finally { statBusy = false }
                 }.start()
@@ -1034,7 +1043,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     private fun toggleLock() {
         uiLocked = !uiLocked
         AppSettings.setUiLocked(this, uiLocked)
-        Ui.toast(this, if (uiLocked) "Bubble locked in place" else "Bubble unlocked")
+        Ui.toast(this, if (uiLocked) "Bubble and stats locked" else "Bubble and stats unlocked")
     }
 
     private fun showTouch(on: Boolean) {
@@ -1060,41 +1069,45 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         val items = ArrayList<Ui.MenuItem>()
         items.add(Ui.MenuItem(if (muted) "Unmute audio" else "Mute audio") { toggleMute() })
         items.add(Ui.MenuItem(if (touchEnabled) "Turn off touch input" else "Turn on touch input") { toggleTouch() })
-        items.add(Ui.MenuItem(if (uiLocked) "Unlock bubble" else "Lock bubble") { toggleLock() })
+        items.add(Ui.MenuItem(if (uiLocked) "Unlock bubble and stats" else "Lock bubble and stats") { toggleLock() })
         items.add(Ui.MenuItem(if (showTaps) "Hide taps" else "Show taps") { toggleTaps() })
         items.add(Ui.MenuItem(if (fpsOn()) "Hide FPS" else "Show FPS") { toggleFps() })
+        pkgOnDisplay?.takeIf { fpsOn() }?.let { pk ->
+            val label = if (AppSettings.showFpsMem(this, pk)) "Hide memory and CPU on counter" else "Show memory and CPU on counter"
+            items.add(Ui.MenuItem(label) { AppSettings.setShowFpsMem(this, pk, !AppSettings.showFpsMem(this, pk)) })
+        }
         Ui.menu(this, moreIcon, items)
     }
 
-    // ---- the FPS counter in full screen (there is no top bar then): a small label that floats over the viewer and can be dragged anywhere (it never snaps) ----
+    // ---- the FPS counter in full screen (there is no top bar then): it sticks to the top or bottom edge and slides along it ----
 
-    private lateinit var fpsView: TextView
+    private lateinit var fpsView: StatsPill
+    private var graphPkg: String? = null
     private var fpsDragging = false
     private var fpsLand: Boolean? = null
     private var fpsFx = 0.03f
-    private var fpsFy = 0.08f
+    private var fpsFy = 0f
 
     private fun buildFpsCounter() {
-        val t = Ui.text(this, "– FPS", 12f, Color.WHITE, bold = true)
-        t.isSingleLine = true
-        t.gravity = Gravity.CENTER
-        t.minWidth = Ui.dp(this, 70)
-        t.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 10), Ui.dp(this, 5))
-        t.background = Ui.shape(Color.argb(190, 20, 24, 30), Ui.dp(this, 12).toFloat(), Color.argb(90, 255, 255, 255), 1)
+        val t = StatsPill(this)
         t.visibility = View.GONE
         var dx = 0f; var dy = 0f
         t.setOnTouchListener { v, e ->
+            // Locked: it takes no touch at all, so a tap on it reaches the app underneath.
+            if (e.actionMasked == MotionEvent.ACTION_DOWN && uiLocked) return@setOnTouchListener false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { dx = v.x - e.rawX; dy = v.y - e.rawY; fpsDragging = true }
                 MotionEvent.ACTION_MOVE -> if (fpsDragging) {
                     v.x = (e.rawX + dx).coerceIn(0f, (box.width - v.width).coerceAtLeast(0).toFloat())
                     v.y = (e.rawY + dy).coerceIn(0f, (box.height - v.height).coerceAtLeast(0).toFloat())
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP -> if (fpsDragging) {
                     fpsDragging = false
-                    fpsFx = (v.x / (box.width - v.width).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    fpsFy = (v.y / (box.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val m = Ui.dp(this, 8)
+                    fpsFx = ((v.x - m) / (box.width - v.width - 2 * m).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    fpsFy = if (v.y + v.height / 2f < box.height / 2f) 0f else 1f // let go: to the nearer edge
                     AppSettings.setFpsPos(this, fpsFx, fpsFy, box.width > box.height)
+                    placeFps()
                 }
                 MotionEvent.ACTION_CANCEL -> { fpsDragging = false; placeFps() }
             }
@@ -1109,11 +1122,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
     /** Shows the counter while this app has "Show FPS" on, with the latest reading. */
     private fun updateFpsCounter() {
         if (!::fpsView.isInitialized) return
-        val show = fpsOn() && fullscreen // at the top of the viewer when not in full screen
+        val pk = pkgOnDisplay
+        val show = pk != null && fpsOn() && fullscreen // at the top of the viewer when not in full screen
         fpsView.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show) return
-        val t = statsLine()
-        if (fpsView.text.toString() != t) fpsView.text = t
+        if (!show || pk == null) return
+        fpsView.details = AppSettings.showFpsMem(this, pk)
+        fpsView.show(statLast)
         placeFps()
     }
 
@@ -1125,15 +1139,26 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
             fpsFx = AppSettings.fpsX(this, land)
             fpsFy = AppSettings.fpsY(this, land)
         }
-        fpsView.x = fpsFx.coerceIn(0f, 1f) * (box.width - fpsView.width).coerceAtLeast(0)
-        fpsView.y = fpsFy.coerceIn(0f, 1f) * (box.height - fpsView.height).coerceAtLeast(0)
+        val m = Ui.dp(this, 8)
+        val w = fpsView.width
+        val h = fpsView.height
+        val top = fpsFy < 0.5f // a spot saved by an older version goes to the nearer edge
+        var x = m + fpsFx.coerceIn(0f, 1f) * (box.width - w - 2 * m).coerceAtLeast(0)
+        var y = (if (top) m else box.height - h - m).toFloat()
+        if (Build.VERSION.SDK_INT >= 28) {
+            // Clear of the camera: beside it when it is on the left or right edge, below or above it otherwise.
+            for (rc in window.decorView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()) {
+                if (rc.right <= x || rc.left >= x + w || rc.bottom <= y || rc.top >= y + h) continue
+                if (rc.left <= 0) x = (rc.right + m).toFloat()
+                else if (rc.right >= box.width) x = (rc.left - w - m).toFloat()
+                else y = (if (top) rc.bottom + m else rc.top - h - m).toFloat()
+            }
+        }
+        fpsView.x = x
+        fpsView.y = y
     }
 
     private fun fpsOn(): Boolean { val pk = pkgOnDisplay; return pk != null && AppSettings.showFps(this, pk) }
-
-    /** The floating counter's text: the frame rate, then memory and CPU when "Show memory and CPU" is on. */
-    private fun statsLine(): String =
-        if (AppSettings.showStats(this)) "${Vd.fpsText(statLast)}  ·  ${Vd.memText(statLast)}  ·  ${Vd.cpuText(statLast)}" else Vd.fpsText(statLast)
 
     /** Shows or hides the FPS pill right away. It is the same switch as App Settings > Show FPS, so it stays after the viewer closes. */
     private fun toggleFps() {
@@ -1146,6 +1171,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         AppSettings.setShowFps(this, pk, want)
         subStat = AppSettings.showStats(this) || want
         statLast = statLast?.copy(fps = null)
+        if (::fpsView.isInitialized) fpsView.forget()
         redrawSub()
         updateFpsCounter()
         ui.removeCallbacks(statLoop)
@@ -1332,7 +1358,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         mTaps.contentDescription = if (showTaps) "Hide taps" else "Show taps"
         mLock.setKind(if (uiLocked) IconView.LOCK else IconView.UNLOCK)
         style(mLock, uiLocked)
-        mLock.contentDescription = if (uiLocked) "Unlock bubble" else "Lock bubble"
+        mLock.contentDescription = if (uiLocked) "Unlock bubble and stats" else "Lock bubble and stats"
         val macroOpen = macroUi?.isOpen() == true
         style(mMacro, macroOpen)
         mMacro.contentDescription = if (macroOpen) "Close the macro panel" else "Macro"
@@ -1469,7 +1495,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         mKb = item(IconView.KEYBOARD, "Show keyboard") { toggleKeyboard() }
         mMacro = item(IconView.MACRO, "Macro") { val was = macroUi?.isOpen() == true; openMacro(); val now = macroUi?.isOpen() == true; if (now != was) Ui.toast(this, if (now) "Macro shown" else "Macro hidden") }
         mTaps = item(IconView.TAPS, "Show taps") { toggleTaps(); Ui.toast(this, if (showTaps) "Taps shown" else "Taps hidden") }
-        mLock = item(IconView.LOCK, "Lock bubble") { toggleLock() }
+        mLock = item(IconView.LOCK, "Lock bubble and stats") { toggleLock() }
         box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (fullscreen) placeBubble() }
     }
 

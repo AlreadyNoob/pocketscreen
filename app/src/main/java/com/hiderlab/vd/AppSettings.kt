@@ -6,7 +6,7 @@ import android.content.Context
 object AppSettings {
     private fun p(c: Context) = c.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    private val perApp = listOf("audio_focus", "auto_at", "auto_bat", "auto_min", "auto_temp", "back", "fps", "freeze_off", "fs", "hz", "kb", "macro", "touch")
+    private val perApp = listOf("audio_focus", "auto_at", "auto_bat", "auto_min", "auto_temp", "back", "fps", "fpsmem", "freeze_off", "fs", "hz", "kb", "macro", "touch")
 
     /** Drops the settings saved for one app, for when it has been uninstalled. */
     fun forgetApp(c: Context, pkg: String) {
@@ -60,6 +60,10 @@ object AppSettings {
     fun showFps(c: Context, pkg: String): Boolean = p(c).getBoolean("fps_$pkg", false)
     fun setShowFps(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fps_$pkg", on).apply() }
 
+
+    /** Per app: whether the full screen counter shows memory and CPU too. Until chosen, it follows "Show memory and CPU". */
+    fun showFpsMem(c: Context, pkg: String): Boolean = p(c).getBoolean("fpsmem_$pkg", showStats(c))
+    fun setShowFpsMem(c: Context, pkg: String, on: Boolean) { p(c).edit().putBoolean("fpsmem_$pkg", on).apply() }
 
     /** Show memory and CPU on each running app, and beside the FPS counter in full screen. On by default. */
     fun showStats(c: Context): Boolean = p(c).getBoolean("show_stats", true)
