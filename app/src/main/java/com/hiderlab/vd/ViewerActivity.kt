@@ -409,6 +409,199 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback, InputSink {
         sv.setWillNotDraw(false)
         sv.sink = this
         suppressKb = AppSettings.suppressKeyboard(this)
+       dio"
+        light(soundTool, muted)
+        touchTool.view.contentDescription = if (touchEnabled) "Turn off touch input" else "Turn on touch input"
+        light(touchTool, !touchEnabled)
+        light(macroTool, Macro.state(displayId) != Macro.STOPPED)
+    }
+
+    // ---- the controls around the picture when not in full screen: a column on each side with the phone on its side, a top and a bottom bar when it is upright ----
+
+    private class Tool(val view: LinearLayout, val icon: IconView, val label: TextView)
+
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var leftRail: LinearLayout
+    private lateinit var rightRail: LinearLayout
+    private lateinit var barStats: StatsPill
+    private lateinit var sideStats: StatsPill
+    private lateinit var errView: TextView
+    private lateinit var backTool: Tool
+    private lateinit var soundTool: Tool
+    private lateinit var touchTool: Tool
+    private lateinit var macroTool: Tool
+    private var tools: List<Tool> = emptyList() // everything but Back, in order
+    private var barsSide: Boolean? = null
+
+    private fun tool(kind: Int, name: String, desc: String, onClick: () -> Unit): Tool {
+        val icon = IconView(this, kind, 44, interactive = false) // the size of the old bar buttons
+        val label = Ui.text(this, name, 10f, Ui.MUTED)
+        label.isSingleLine = true
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.VERTICAL
+        v.gravity = Gravity.CENTER
+        v.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)))
+        v.addView(label, LinearLayout.LayoutParams(-2, -2).apply { topMargin = -Ui.dp(this@ViewerActivity, 8) })
+        v.isClickable = true
+        v.isFocusable = true
+        v.contentDescription = desc
+        v.background = Ui.withRipple(null, Ui.dpf(this, 12f))
+        v.setOnClickListener { onClick() }
+        return Tool(v, icon, label)
+    }
+
+    private fun light(t: Tool, on: Boolean) {
+        t.icon.tint = if (on) warnFg else Ui.TEXT
+        t.label.setTextColor(if (on) warnFg else Ui.MUTED)
+        t.view.background = Ui.withRipple(if (on) Ui.shape(warnBg, Ui.dpf(this, 12f)) else null, Ui.dpf(this, 12f))
+    }
+
+    private fun bar(vertical: Boolean): LinearLayout = LinearLayout(this).also {
+        it.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        it.gravity = Gravity.CENTER
+        it.setBackgroundColor(Ui.BG)
+        it.visibility = View.GONE
+    }
+
+    private fun buildBars() {
+        backTool = tool(IconView.BACK, "Back", "Back to main menu") { leave() }
+        soundTool = tool(IconView.VOLUME, "Sound", "Mute audio") { toggleMute() }
+        touchTool = tool(IconView.TOUCH, "Touch", "Turn off touch input") { toggleTouch() }
+        val kb = tool(IconView.KEYBOARD, "Keyboard", "Toggle keyboard") { toggleKeyboard() }
+        macroTool = tool(IconView.MACRO, "Macro", "Macro") { openMacro() }
+        val full = tool(IconView.FULLSCREEN, "Full", "Full screen") { fsDecided = true; setFullscreen(true) }
+        val more = tool(IconView.MORE, "More", "More") { showBarMenu() }
+        kbIcon = kb.icon
+        moreIcon = more.icon
+        tools = listOf(soundTool, touchTool, kb, macroTool, full, more)
+
+        topBar = bar(false)
+        bottomBar = bar(false)
+        leftRail = bar(true)
+        rightRail = bar(true)
+
+        val titles = LinearLayout(this)
+        titles.orientation = LinearLayout.VERTICAL
+        titles.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
+        titleView = Ui.text(this, "Display #$displayId", 16f, Ui.TEXT, bold = true)
+        titleView.isSingleLine = true
+        titleView.ellipsize = TextUtils.TruncateAt.END
+        timeView = Ui.text(this, "", 11f, Ui.MUTED)
+        timeView.isSingleLine = true
+        titles.addView(titleView)
+        titles.addView(timeView)
+        barStats = StatsPill(this, compact = true)
+        barStats.visibility = View.GONE
+        topBar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        topBar.addView(barStats, LinearLayout.LayoutParams(-2, -2))
+        sideStats = StatsPill(this, vertical = true)
+        leftRail.addView(sideStats, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // With the keyboard up the side columns are short: the buttons keep their icons and drop their names.
+        rightRail.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val names = if (v.height >= Ui.dp(this, 320)) View.VISIBLE else View.GONE
+            if (barsSide == true) ui.post { for (t in tools) if (t.label.visibility != names) t.label.visibility = names }
+        }
+    }
+
+    /** Puts the buttons where the way the phone is held wants them, and hides everything in full screen. */
+    private fun placeBars() {
+        if (!::sideStats.isInitialized) return
+        val side = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        if (barsSide != side) {
+            barsSide = side
+            (backTool.view.parent as? ViewGroup)?.removeView(backTool.view)
+            if (side) leftRail.addView(backTool.view, 0, LinearLayout.LayoutParams(-1, Ui.dp(this, 52)))
+            else topBar.addView(backTool.view, 0, LinearLayout.LayoutParams(Ui.dp(this, 48), -1))
+            for (t in tools) {
+                (t.view.parent as? ViewGroup)?.removeView(t.view)
+                if (side) rightRail.addView(t.view, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(Ui.dp(this@ViewerActivity, 4), Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 4), Ui.dp(this@ViewerActivity, 2)) })
+                else { t.label.visibility = View.VISIBLE; bottomBar.addView(t.view, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 3), Ui.dp(this@ViewerActivity, 2), Ui.dp(this@ViewerActivity, 3)) }) }
+            }
+        }
+        val upAndDown = if (!fullscreen && !side) View.VISIBLE else View.GONE
+        val sides = if (!fullscreen && side) View.VISIBLE else View.GONE
+        topBar.visibility = upAndDown
+        bottomBar.visibility = upAndDown
+        leftRail.visibility = sides
+        rightRail.visibility = sides
+        if (::errView.isInitialized) errView.visibility = if (!fullscreen && subErr) View.VISIBLE else View.GONE
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ui.post { placeBars(); window.decorView.requestApplyInsets() } // the phone may have been turned
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Ui.applyTheme(this)
+        displayId = intent.getIntExtra("display", -1)
+        fullscreen = savedInstanceState?.getBoolean("fs") ?: false
+        fsDecided = savedInstanceState != null
+        val d = Vd.display(displayId)
+        if (Vd.service == null || d == null) {
+            Ui.toast(this, "That hidden display is gone.", long = true)
+            finish()
+            return
+        }
+        dw = d.w
+        dh = d.h
+        displayLandscape = d.landscape
+        rot = try { Vd.service?.rotation(displayId) ?: 0 } catch (_: Throwable) { 0 }
+        shape() // also matches the phone's orientation to what the display shows, so it fills the screen
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        // A translucent window lets the display view punch its own hole in the same frame it draws, so the
+        // overlays (macro panel, pointers, bubble) move with no stale dark rectangles behind them.
+        window.setFormat(PixelFormat.TRANSLUCENT)
+
+        backControls = AppSettings.backGesture(this)
+        // Back gestures go to the app on the display (or are swallowed if turned off in Settings).
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback { sendBack() }
+            )
+        }
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Color.BLACK)
+        // The keyboard takes its space off the bottom of the viewer, and the whole display is scaled
+        // down to fit in what is left above it (see fit()).
+        Ui.applyInsets(root, ime = true, onIme = { visible, _ ->
+            val wasVisible = kbVisible
+            kbVisible = visible
+            // Only on the shown -> hidden change, so a keyboard that is still opening isn't cancelled.
+            if (wasVisible && !visible && ::sv.isInitialized && suppressKb) setEditor(false)
+            if (::kbIcon.isInitialized) kbIcon.tint = if (visible) Ui.ACCENT else Ui.TEXT
+            refreshMenu()
+        }, edgeToEdge = { fullscreen }, sides = false, onInsets = { ins ->
+            sidesFor(ins)
+            // For the debug log only: when do the system bars show up?
+            if (Build.VERSION.SDK_INT >= 30) {
+                val shown = ins.isVisible(WindowInsets.Type.statusBars()) || ins.isVisible(WindowInsets.Type.navigationBars())
+                if (shown != barsShown) { barsShown = shown; Debug.write("viewer: system bars ${if (shown) "shown" else "hidden"}") }
+            }
+        })
+
+        // ---- the controls around the picture ----
+        uiLocked = AppSettings.uiLocked(this)
+        buildBars()
+
+        // ---- the display itself ----
+        box = FrameLayout(this)
+        sv = InputSurfaceView(this)
+        sv.setWillNotDraw(false)
+        sv.sink = this
+        suppressKb = AppSettings.suppressKeyboard(this)
         if (suppressKb) sv.editorAllowed = false
         box.addView(sv, FrameLayout.LayoutParams(1, 1, Gravity.LEFT or Gravity.CENTER_VERTICAL)) // placed by fit()
         showTaps = AppSettings.showTaps(this)
