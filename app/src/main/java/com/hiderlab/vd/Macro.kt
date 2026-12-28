@@ -9,22 +9,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Plays a list of pointers on a hidden display, in order, on a timer. The touches are injected straight into
- * that display (like the viewer does with your finger), so nothing happens on the real screen and it keeps going
- * while you use the phone. It runs in this app's process, which the foreground service keeps alive.
- *
- * Tap: press and release. Long press: press, release after its time, and the next pointer waits for that.
- * Hold: press and stay down while the next pointers carry on. A hold lasts a set time, until the sequence
- * (one round) ends, or forever (until Pause or Stop, even across rounds).
- * Swipe: press at its start, drag in a straight line to its end over a set time, release. The next pointer
- * waits for it to finish. With a swipe time of Forever it stays down and swings back and forth between its two
- * points at a steady speed until Pause or Stop, like a hold that never ends, and the next pointer carries on at once.
- * Every pointer has a wait after it (its own, or the default one) before the next pointer starts.
- *
- * A run works on a snapshot of the pointers taken when it starts, so moving pointers while it is paused
- * does not change where it presses. Pause lifts everything; Resume carries on from the next pointer.
- */
 object Macro {
     const val STOPPED = 0
     const val PLAYING = 1
@@ -46,12 +30,6 @@ object Macro {
     private const val SWIPE_STEP = 10L
     private const val SWIPE_MAX_MS = 60_000L
 
-    /**
-     * A pointer. Position is a fraction (0..1) of the picture shown in the viewer. [dur] is in ms. For a hold,
-     * 0 means until the sequence ends and [FOREVER] means until Pause or Stop. [wait] is the wait after it in ms,
-     * or [NO_WAIT] for the default. For a swipe, [dur] is how long the drag takes and ([ex], [ey]) is where it ends;
-     * a [dur] of [FOREVER] makes it a swing: it stays down and goes back and forth at [speed] pixels per second.
-     */
     class Pt(var fx: Float, var fy: Float, var kind: Int = TAP, var dur: Long = 0L, var wait: Long = NO_WAIT,
              var ex: Float = fx, var ey: Float = fy, var speed: Int = SWING_SPEED) {
         val swing: Boolean get() = kind == SWIPE && dur == FOREVER
@@ -80,42 +58,40 @@ object Macro {
 
     class MacSet(val list: MutableList<Mac>, var active: Int)
 
-    /** Called when a run starts, pauses, resumes or ends. */
     @Volatile var onState: (() -> Unit)? = null
-
-    /** Called on the macro thread when a pointer goes down (true) or up (false). The number is its place in the sequence. */
     @Volatile var onPress: ((Int, Boolean) -> Unit)? = null
 
-    private val thread = HandlerThread("macro").also { it.start(); try { android.os.Process.setThreadPriority(it.threadId, android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) } catch (_: Throwable) {} }
+    private val thread = HandlerThread("macro").also {
+        it.start()
+        try { android.os.Process.setThreadPriority(it.threadId, android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) } catch (_: Throwable) {}
+    }
     private val handler = Handler(thread.looper)
     private val runners = ConcurrentHashMap<Int, Runner>()
 
     private fun changed() { try { onState?.invoke() } catch (_: Throwable) {} }
 
-    /** All of a run's work happens on the macro thread, one piece at a time. */
     private class Runner(
         val id: Int, val pts: List<Pt>, val interval: Long, val loops: Int, minutes: Int,
         @Volatile var dw: Int, @Volatile var dh: Int, @Volatile var rot: Int,
     ) {
         @Volatile var state = PLAYING
         @Volatile var gen = 0
-        private var idx = 0                              // the next pointer to start
+        private var idx = 0
         private var cycles = 0
-        private val active = ArrayList<Int>()            // pointer ids currently down, in the order they went down
-        @Volatile var pressedNow: Set<Int> = emptySet()  // a copy of [active] the screen can read from any thread
+        private val active = ArrayList<Int>()
+        @Volatile var pressedNow: Set<Int> = emptySet()
         private val pos = HashMap<Int, FloatArray>()
-        private val held = HashMap<Int, Long>()          // holds that are down -> when they let go (0 = end of round, FOREVER = never)
+        private val held = HashMap<Int, Long>()
         private var downTime = 0L
-        private var next: (() -> Unit)? = null           // what happens next, and when
+        private var next: (() -> Unit)? = null
         private var dueAt = 0L
-        private var longIdx = -1                         // a long press that is in progress
-        private var pendingNext: (() -> Unit)? = null    // what to do on resume
+        private var longIdx = -1
+        private var pendingNext: (() -> Unit)? = null
         private var pendingIn = 0L
         private val resumeHolds = ArrayList<Pair<Int, Long>>()
         private var limitLeft = if (minutes > 0) minutes * 60_000L else -1L
         private var limitStart = 0L
 
-        /** Runs [block] after [ms], unless the run was paused or stopped meanwhile. */
         fun later(ms: Long, block: () -> Unit) {
             val g = gen
             handler.postDelayed({ if (gen == g && state == PLAYING) block() }, ms)
@@ -147,12 +123,13 @@ object Macro {
         }
 
         private fun step() {
+            if (state != PLAYING) return
             if (idx >= pts.size) { finish(); return }
             val i = idx
             val p = pts[i]
             val pid = i % 30
             val xy = map(dw, dh, rot, p)
-            val wasDown = active.contains(pid) // a hold or swing that is still down from an earlier round
+            val wasDown = active.contains(pid)
             press(pid, xy[0], xy[1])
             val last = i == pts.size - 1
             val d = p.dur.coerceAtLeast(50L)
@@ -175,11 +152,9 @@ object Macro {
                     }
                 }
                 SWIPE -> if (p.swing) {
-                    // Stays down and swings back and forth until Pause or Stop. The next pointer carries on at once.
                     held[pid] = FOREVER
                     if (!wasDown) swingAlong(pid, p, SystemClock.uptimeMillis(), swingLeg(p))
                 } else {
-                    // Drag from the start to the end over the set time. A pause during it starts it again from the beginning.
                     val total = d.coerceAtMost(SWIPE_MAX_MS)
                     longIdx = i
                     swipeAlong(pid, p, SystemClock.uptimeMillis(), total)
@@ -200,7 +175,6 @@ object Macro {
             }
             idx++
             if (last) {
-                // A last pointer that holds with no end keeps the run going until Pause or Stop.
                 if ((p.kind == HOLD && p.dur <= 0) || (p.kind == SWIPE && p.swing)) return
                 go(ends) { finish() }
             } else {
@@ -208,7 +182,6 @@ object Macro {
             }
         }
 
-        /** Moves a swipe's finger a little further along its line, again and again until the time is up. */
         private fun swipeAlong(pid: Int, p: Pt, t0: Long, total: Long) {
             later(SWIPE_STEP) {
                 if (!active.contains(pid)) return@later
@@ -219,7 +192,6 @@ object Macro {
             }
         }
 
-        /** How long one way of a swing takes at its steady speed. */
         private fun swingLeg(p: Pt): Long {
             val a = mapXY(dw, dh, rot, p.fx, p.fy)
             val b = mapXY(dw, dh, rot, p.ex, p.ey)
@@ -227,7 +199,6 @@ object Macro {
             return (dist / p.speed.coerceAtLeast(1) * 1000.0).toLong().coerceAtLeast(50L)
         }
 
-        /** Swings a held finger back and forth between a swipe's two points, one way per [oneWay] ms, until it is lifted. */
         private fun swingAlong(pid: Int, p: Pt, t0: Long, oneWay: Long) {
             later(SWIPE_STEP) {
                 if (!active.contains(pid)) return@later
@@ -239,7 +210,6 @@ object Macro {
             }
         }
 
-        /** The end of a round: lets go of everything except holds that are meant to last forever. */
         private fun finish() {
             for (pid in ArrayList(active)) if (held[pid] != FOREVER) release(pid)
             cycles++
@@ -249,7 +219,7 @@ object Macro {
         private fun end() {
             state = STOPPED
             runners.remove(id, this)
-            releaseAll()
+            cancelAndReleaseAll()
             changed()
         }
 
@@ -262,7 +232,6 @@ object Macro {
                 else if (rel - now > 30) resumeHolds.add(pid to (rel - now))
             }
             if (longIdx >= 0) {
-                // A long press that was cut short starts again from the beginning.
                 idx = longIdx
                 longIdx = -1
                 pendingNext = { step() }
@@ -272,7 +241,7 @@ object Macro {
                 pendingIn = (dueAt - now).coerceAtLeast(0L)
             }
             next = null
-            releaseAll()
+            cancelAndReleaseAll()
         }
 
         fun doResume() {
@@ -298,7 +267,6 @@ object Macro {
 
         private var failed = false
 
-        /** The hidden display can't be reached any more: say so in the debug log and stop, instead of "playing" on. */
         private fun fail(why: String) {
             if (failed) return
             failed = true
@@ -310,6 +278,7 @@ object Macro {
             val svc = Vd.service
             if (svc == null) { fail("not connected to the hidden display service"); return }
             val n = active.size
+            if (n == 0) return
             val ids = IntArray(n) { active[it] }
             val xs = FloatArray(n) { pos[active[it]]!![0] }
             val ys = FloatArray(n) { pos[active[it]]!![1] }
@@ -341,10 +310,25 @@ object Macro {
             cb?.invoke(pid, false)
         }
 
-        fun releaseAll() { while (active.isNotEmpty()) release(active.last()) }
+        /** Гарантированно сбрасывает все зависшие касания через ACTION_CANCEL, чтобы экран YouTube не блокировался. */
+        fun cancelAndReleaseAll() {
+            if (active.isNotEmpty()) {
+                send(MotionEvent.ACTION_CANCEL, 0)
+                val toNotify = ArrayList(active)
+                active.clear()
+                pressedNow = emptySet()
+                pos.clear()
+                held.clear()
+                val cb = onPress
+                for (pid in toNotify) cb?.invoke(pid, false)
+            }
+        }
+
+        fun releaseAll() {
+            cancelAndReleaseAll()
+        }
     }
 
-    /** Picture position -> the display's own (rotated) coordinates, the same mapping the viewer uses for a finger. */
     private fun map(dw: Int, dh: Int, rot: Int, p: Pt): FloatArray = mapXY(dw, dh, rot, p.fx, p.fy)
 
     private fun mapXY(dw: Int, dh: Int, rot: Int, fx: Float, fy: Float): FloatArray {
@@ -361,11 +345,7 @@ object Macro {
     // ---- control ----
 
     fun state(id: Int): Int = runners[id]?.state ?: STOPPED
-
-    /** The pointers as they were when the run started (null when nothing is running or paused). */
     fun snapshot(id: Int): List<Pt>? = runners[id]?.pts
-
-    /** The pointers that are down right now (a hold keeps one down for a long time). */
     fun pressed(id: Int): Set<Int> = runners[id]?.pressedNow ?: emptySet()
 
     fun start(id: Int, c: Cfg, dw: Int, dh: Int, rot: Int) {
@@ -376,13 +356,11 @@ object Macro {
         changed()
     }
 
-    /** Keeps a run's picture size and rotation up to date. */
     fun geometry(id: Int, dw: Int, dh: Int, rot: Int) {
         val r = runners[id] ?: return
         r.dw = dw; r.dh = dh; r.rot = rot
     }
 
-    /** Lifts everything that is held. Resume carries on from the next pointer. */
     fun pause(id: Int) {
         val r = runners[id] ?: return
         if (r.state != PLAYING) return
@@ -405,13 +383,24 @@ object Macro {
         val r = runners.remove(id) ?: return
         r.state = STOPPED
         r.gen++
-        handler.post { r.releaseAll() }
+        handler.postAtFrontOfQueue { r.cancelAndReleaseAll() }
         changed()
+    }
+
+    /** Останавливает все активные макросы (вызывается при сворачивании или аварийно). */
+    fun stopAll() {
+        val ids = ArrayList(runners.keys)
+        for (id in ids) stop(id)
+    }
+
+    /** Ставит все играющие макросы на паузу. */
+    fun pauseAll() {
+        val ids = ArrayList(runners.keys)
+        for (id in ids) pause(id)
     }
 
     fun anyActive(): Boolean = runners.values.any { it.state != STOPPED }
     fun anyPlaying(): Boolean = runners.values.any { it.state == PLAYING }
-
 
     // ---- saved per app ----
 
@@ -427,7 +416,6 @@ object Macro {
         })
     }
 
-    /** What a macro looks like, ignoring its name. Two macros with the same signature are the same. */
     fun macSig(m: Mac): String = cfgJson(m.cfg).toString()
 
     private fun parseCfg(o: JSONObject): Cfg {
@@ -441,7 +429,7 @@ object Macro {
             val x = a.getJSONArray(i)
             val fx = x.getDouble(0).toFloat()
             val fy = x.getDouble(1).toFloat()
-            val hasEnd = x.length() > 6 // older saves have no end point
+            val hasEnd = x.length() > 6
             Pt(fx, fy, x.getInt(2), x.getLong(3), x.getLong(4), if (hasEnd) x.getDouble(5).toFloat() else fx, if (hasEnd) x.getDouble(6).toFloat() else fy,
                (if (x.length() > 7) x.getInt(7) else SWING_SPEED).let { if (it < 50) SWING_SPEED else it })
         }
@@ -468,24 +456,11 @@ object Macro {
                     val m = a.getJSONObject(i)
                     Mac(m.optString("name", "Macro ${i + 1}"), parseCfg(m.getJSONObject("cfg")))
                 }.toMutableList()
-                if (list.isNotEmpty()) return MacSet(list, o.optInt("active", 0).coerceIn(0, list.lastIndex))
-            }
-        } catch (_: Throwable) {}
-        // The older single-macro format: "interval;loop;fx,fy,kind,dur,wait|...".
-        val c = Cfg()
-        try {
-            val old = p.getString(pkg, null)
-            if (old != null) {
-                val parts = old.split(";", limit = 3)
-                c.interval = parts[0].toLong()
-                c.loops = if (parts[1] == "1") 0 else 1
-                c.pts = parts[2].split("|").filter { it.isNotEmpty() }.map {
-                    val f = it.split(",")
-                    var dur = f.getOrNull(3)?.toLong() ?: 0L
-                    Pt(f[0].toFloat(), f[1].toFloat(), f.getOrNull(2)?.toInt() ?: TAP, dur, f.getOrNull(4)?.toLong() ?: NO_WAIT)
+                if (list.isNotEmpty()) {
+                    return MacSet(list, o.optInt("active", 0).coerceIn(0, list.size - 1))
                 }
             }
         } catch (_: Throwable) {}
-        return MacSet(mutableListOf(Mac("Macro 1", c)), 0)
+        return MacSet(mutableListOf(Mac("Macro 1", Cfg())), 0)
     }
 }
